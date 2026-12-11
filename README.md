@@ -91,6 +91,56 @@ iptv-panel/
 
 ## Architecture Main / Edge
 
+```mermaid
+flowchart TB
+  ADM["Admins, revendeurs<br/>panel React"]
+  CLI["Espace client<br/>portail + lecteur web"]
+  APP["Applications IPTV, MAG, Enigma2, restreamers<br/>API Xtream Codes, portail Stalker, M3U"]
+
+  subgraph MAIN["MAIN"]
+    NG["nginx :80 / :443<br/>TLS, fichiers statiques, X-Accel (segments HLS, VOD)"]
+    WK["Workers HTTP (Fastify 5)<br/>API, Xtream, lecture, WebSocket"]
+    PR["Processus principal<br/>moteur FFmpeg, planificateurs, RPC"]
+    PG[("PostgreSQL 16<br/>toutes les données durables")]
+    RD[("Redis<br/>connexions, caches, messages")]
+    NG --> WK
+    WK --> PR
+    WK --> PG
+    WK --> RD
+  end
+
+  subgraph EDGE["EDGE (1 à n)"]
+    ENG["nginx :80 / :443<br/>segments HLS servis du disque"]
+    EWK["Workers + principal<br/>lecture, relais .ts, FFmpeg local"]
+    DSK[("Disque<br/>HLS, archive catch-up, VOD")]
+    ENG --> EWK
+    EWK --> DSK
+  end
+
+  SRC["Sources des fournisseurs<br/>liste blanche IP : seuls le main et les edges peuvent les lire"]
+
+  ADM --> NG
+  CLI --> NG
+  APP -- "API, playlist, redirection 302" --> NG
+  APP -- "flux .ts / .m3u8" --> ENG
+  EWK -- "PostgreSQL, Redis, routes /internal/ (jeton + IP de serveur)" --> WK
+  SRC -- "FFmpeg" --> PR
+  SRC -- "FFmpeg" --> EWK
+```
+
+Le main répond à l'API et redirige la lecture vers l'edge choisi par la répartition de charge. Chaque serveur tire lui-même la source des chaînes qu'il diffuse. Il n'existe qu'une base PostgreSQL et un Redis, sur le main.
+
+Sur chaque serveur :
+
+* **Service systemd** : `iptv-panel.service` lance `backend/src/server.js` en mode cluster Node 22. Un assistant root séparé, `iptv-panel-helper`, exécute les opérations système (certificats, nginx, réseau).
+* **Processus principal** : applique les migrations au démarrage, puis lance les workers. Porte le moteur de flux (un FFmpeg par chaîne), les planificateurs et le RPC que les workers appellent.
+* **Workers HTTP** : Fastify 5 sur le socket `/run/iptv-panel/api.sock`, derrière nginx. Servent l'API du panel, l'API Xtream, la lecture et le WebSocket du tableau de bord.
+* **Réglages** : stockés en base, mis en cache dans chaque processus, rechargés par le message Redis `settings:changed`. Pas de redémarrage pour un changement de réglage.
+
+Services externes appelés par le main : TMDB (fiches films et séries), DB-IP (géolocalisation), listes d'ASN X4BNet (datacenters, VPN), SMTP, Web Push, webhook Discord, Let's Encrypt.
+
+Document complet (planificateurs, parcours d'un flux, suivi des connexions, données, modules, interfaces) : [`docs/architecture.html`](docs/architecture.html).
+
 * Le **main** héberge le panel, PostgreSQL, Redis, et diffuse lui aussi.
 * Un **edge** exécute le même binaire avec `EDGE_MODE=true` : il se connecte à la base et au Redis du main, diffuse les flux, sert les fichiers VOD, et peut **héberger l'espace client** (réglé dans Services). Le panel admin et l'API de l'espace client restent sur le main ; un edge relaie ce qu'il n'héberge pas.
 * Le panel installe un edge **via SSH** (Serveurs → Installer) : téléchargement du paquet depuis le main, `install.sh --edge`, service systemd.
