@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      NAME: netcast-panel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Contrôle des mots interdits
+        env:
+          FORBIDDEN_WORDS: ${{ secrets.FORBIDDEN_WORDS }}
+        run: |
+          [ -n "$FORBIDDEN_WORDS" ] || { echo "Secret FORBIDDEN_WORDS absent : contrôle impossible."; exit 1; }
+          if grep -rIilE "$FORBIDDEN_WORDS" --exclude-dir=.git . ; then echo "Mots interdits trouvés dans les fichiers ci-dessus."; exit 1; fi
+          if find . -path ./.git -prune -o -print | grep -iE "$FORBIDDEN_WORDS|HANDOVER\.md" ; then echo "Nom de fichier interdit."; exit 1; fi
+
+      - name: Tests
+        working-directory: backend
+        run: |
+          npm ci
+          for t in test/*.test.mjs; do node --test "$t"; done
+
+      - name: Build
+        run: |
+          (cd backend && npm ci --omit=dev)
+          (cd frontend && npm ci && npm run build:all)
+
+      - name: Archives
+        run: |
+          mkdir -p "out/$NAME/frontend"
+          cp -a backend deploy install.sh README.md CHANGELOG.md "out/$NAME/"
+          cp -a frontend/dist frontend/dist-client "out/$NAME/frontend/"
+          rm -f "out/$NAME/backend/.env"
+          find "out/$NAME" -name HANDOVER.md -delete
+          cd out
+          tar -czf "$NAME.tar.gz" "$NAME"
+          zip -qr "$NAME.zip" "$NAME"
+
+      - name: Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          # entrée du CHANGELOG de cette version : du titre « ## [x.y.z] » jusqu'au titre suivant
+          awk -v h="## [$VER]" '/^## \[/{p=(index($0,h)==1)} p' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "Aucune entrée $VER dans CHANGELOG.md"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" "out/$NAME.tar.gz" "out/$NAME.zip" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
