@@ -1,0 +1,238 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Architecture NetCast</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Mise en page : une colonne de lecture, un schéma d'ensemble en tête, puis des fiches par couche. */
+:root {
+  --bg: #f5f6fa; --surface: #ffffff; --fg: #171a26; --muted: #5d6478; --line: #d9dce8;
+  --accent: #3f4fd0; --accent-soft: #e6e9fb; --edge: #0f8a6c; --edge-soft: #dff3ed; --warn: #b4560a; --warn-soft: #fbeedd;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: Inter, "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #10121b; --surface: #181b28; --fg: #e8eaf4; --muted: #9aa1b8; --line: #2b3044;
+  --accent: #8f9bff; --accent-soft: #232a55; --edge: #4fd1ac; --edge-soft: #143a31; --warn: #f0a560; --warn-soft: #3b2a17; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #10121b; --surface: #181b28; --fg: #e8eaf4; --muted: #9aa1b8; --line: #2b3044;
+  --accent: #8f9bff; --accent-soft: #232a55; --edge: #4fd1ac; --edge-soft: #143a31; --warn: #f0a560; --warn-soft: #3b2a17; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font: 15px/1.6 var(--body); }
+.page { max-width: 980px; margin: 0 auto; padding-block: 32px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 36px; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: 32px; font-weight: 600; }
+h2 { font-size: 21px; font-weight: 600; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 15px; font-weight: 600; }
+p { margin: 0; max-width: 70ch; }
+.lead { color: var(--muted); max-width: 70ch; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px; font: 500 12px var(--mono); }
+.meta span { padding: 3px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+section { display: flex; flex-direction: column; gap: 14px; }
+header { display: flex; flex-direction: column; gap: 12px; }
+nav { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
+nav a { color: var(--accent); text-decoration: none; }
+nav a:hover, nav a:focus-visible { text-decoration: underline; }
+code { font: 500 12.5px var(--mono); background: var(--accent-soft); color: var(--fg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.scroll { overflow-x: auto; }
+figure svg { display: block; min-width: 720px; width: 100%; height: auto; color: var(--fg); font-family: var(--body); }
+figcaption { color: var(--muted); font-size: 13px; margin-top: 10px; }
+.b { fill: var(--surface); stroke: currentColor; stroke-width: 1.2; }
+.zone-main { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.zone-edge { fill: var(--edge-soft); stroke: var(--edge); stroke-width: 1.5; }
+.t { font-size: 13px; font-weight: 600; fill: currentColor; }
+.s { font-size: 11.5px; fill: var(--muted); }
+.zl { font: 600 12px var(--mono); letter-spacing: .08em; }
+.zl.m { fill: var(--accent); } .zl.e { fill: var(--edge); }
+.a { stroke: currentColor; stroke-width: 1.4; fill: none; }
+.ah { fill: currentColor; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
+.grid > div { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding-left: 12px; border-left: 2px solid var(--line); }
+.grid p, li { font-size: 14px; }
+ul, ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 74ch; }
+.tw { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; min-width: 620px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+th { font: 600 11.5px var(--body); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+td:first-child { white-space: nowrap; font-weight: 500; }
+.note { background: var(--warn-soft); color: var(--fg); border-left: 3px solid var(--warn); padding: 10px 14px; border-radius: 0 6px 6px 0; font-size: 14px; max-width: 74ch; }
+.muted { color: var(--muted); }
+</style>
+
+<div class="page">
+<header>
+  <div class="meta"><span>version 3.12.2</span><span>6 décembre 2026</span></div>
+  <h1>Architecture NetCast</h1>
+  <p class="lead">Panel IPTV. Un serveur main porte le panel et les données, des serveurs edge diffusent les flux.</p>
+  <nav aria-label="Sommaire">
+    <a href="#ensemble">Vue d'ensemble</a><a href="#processus">Processus</a><a href="#flux">Parcours d'un flux</a><a href="#connexions">Connexions</a><a href="#securite">Sécurité</a><a href="#donnees">Données</a><a href="#modules">Modules</a><a href="#interfaces">Interfaces</a><a href="#nouveau">Série 3</a>
+  </nav>
+</header>
+
+<section id="ensemble">
+  <h2>Vue d'ensemble</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 500" role="img" aria-label="Les clients joignent le main pour l'API et sont redirigés vers un edge pour la vidéo. Main et edges partagent PostgreSQL et Redis et tirent chacun les sources avec FFmpeg.">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>
+      <rect class="b" x="20" y="16" width="170" height="50" rx="6"/><text class="t" x="105" y="38" text-anchor="middle">Admins, revendeurs</text><text class="s" x="105" y="54" text-anchor="middle">panel React</text>
+      <rect class="b" x="210" y="16" width="170" height="50" rx="6"/><text class="t" x="295" y="38" text-anchor="middle">Espace client</text><text class="s" x="295" y="54" text-anchor="middle">portail + lecteur web</text>
+      <rect class="b" x="400" y="16" width="540" height="50" rx="6"/><text class="t" x="670" y="38" text-anchor="middle">Applications IPTV, MAG, Enigma2, restreamers</text><text class="s" x="670" y="54" text-anchor="middle">API Xtream Codes, portail Stalker, M3U</text>
+
+      <rect class="zone-main" x="20" y="116" width="560" height="250" rx="10"/><text class="zl m" x="36" y="138">MAIN</text>
+      <rect class="zone-edge" x="640" y="116" width="300" height="250" rx="10"/><text class="zl e" x="656" y="138">EDGE (1 à n)</text>
+
+      <rect class="b" x="40" y="150" width="520" height="46" rx="6"/><text class="t" x="300" y="170" text-anchor="middle">nginx :80 / :443</text><text class="s" x="300" y="186" text-anchor="middle">TLS, fichiers statiques, X-Accel pour les segments HLS et la VOD</text>
+      <rect class="b" x="40" y="218" width="250" height="58" rx="6"/><text class="t" x="165" y="242" text-anchor="middle">Workers HTTP (Fastify 5)</text><text class="s" x="165" y="260" text-anchor="middle">API, Xtream, lecture, WebSocket</text>
+      <rect class="b" x="310" y="218" width="250" height="58" rx="6"/><text class="t" x="435" y="242" text-anchor="middle">Processus principal</text><text class="s" x="435" y="260" text-anchor="middle">moteur FFmpeg, planificateurs, RPC</text>
+      <rect class="b" x="40" y="298" width="250" height="48" rx="6"/><text class="t" x="165" y="320" text-anchor="middle">PostgreSQL 16</text><text class="s" x="165" y="336" text-anchor="middle">toutes les données durables</text>
+      <rect class="b" x="310" y="298" width="250" height="48" rx="6"/><text class="t" x="435" y="320" text-anchor="middle">Redis</text><text class="s" x="435" y="336" text-anchor="middle">connexions, caches, messages</text>
+
+      <rect class="b" x="660" y="150" width="260" height="46" rx="6"/><text class="t" x="790" y="170" text-anchor="middle">nginx :80 / :443</text><text class="s" x="790" y="186" text-anchor="middle">segments HLS servis du disque</text>
+      <rect class="b" x="660" y="218" width="260" height="58" rx="6"/><text class="t" x="790" y="242" text-anchor="middle">Workers + principal</text><text class="s" x="790" y="260" text-anchor="middle">lecture, relais .ts, FFmpeg local</text>
+      <rect class="b" x="660" y="298" width="260" height="48" rx="6"/><text class="t" x="790" y="320" text-anchor="middle">Disque</text><text class="s" x="790" y="336" text-anchor="middle">HLS, archive catch-up, VOD</text>
+
+      <path class="a" d="M105 66V114" marker-end="url(#ar)"/><path class="a" d="M295 66V114" marker-end="url(#ar)"/>
+      <path class="a" d="M500 66V114" marker-end="url(#ar)"/><text class="s" x="508" y="94">API, playlist, redirection 302</text>
+      <path class="a" d="M790 66V114" marker-end="url(#ar)"/><text class="s" x="798" y="94">flux .ts / .m3u8</text>
+      <path class="a" d="M638 247H582" marker-end="url(#ar)"/>
+      <text class="s" x="545" y="392" text-anchor="middle">edge vers main : PostgreSQL, Redis, routes /internal/* (jeton + IP de serveur)</text>
+
+      <rect class="b" x="20" y="436" width="920" height="46" rx="6"/><text class="t" x="480" y="456" text-anchor="middle">Sources des fournisseurs</text><text class="s" x="480" y="472" text-anchor="middle">liste blanche IP : seuls le main et les edges peuvent les lire</text>
+      <path class="a" d="M300 436V368" marker-end="url(#ar)"/><text class="s" x="292" y="420" text-anchor="end">FFmpeg</text>
+      <path class="a" d="M790 436V368" marker-end="url(#ar)"/><text class="s" x="798" y="420">FFmpeg</text>
+    </svg>
+    </div>
+    <figcaption>Le main répond à l'API et redirige la lecture vers l'edge choisi par la répartition de charge. Chaque serveur tire lui-même la source des chaînes qu'il diffuse. Il n'existe qu'une base PostgreSQL et un Redis, sur le main.</figcaption>
+  </figure>
+  <p class="muted">Services externes appelés par le main : TMDB (fiches films et séries), DB-IP (géolocalisation), listes d'ASN X4BNet (datacenters, VPN), SMTP, Web Push, webhook Discord, Let's Encrypt.</p>
+</section>
+
+<section id="processus">
+  <h2>Processus sur un serveur</h2>
+  <div class="grid">
+    <div><h3>Service systemd</h3><p><code>iptv-panel.service</code> lance <code>backend/src/server.js</code> en mode cluster Node 22. Un assistant root séparé, <code>iptv-panel-helper</code>, exécute les opérations système (certificats, nginx, réseau).</p></div>
+    <div><h3>Processus principal</h3><p>Applique les migrations au démarrage, puis lance les workers. Porte le moteur de flux (un FFmpeg par chaîne), les planificateurs et le RPC que les workers appellent.</p></div>
+    <div><h3>Workers HTTP</h3><p>Fastify 5 sur le socket <code>/run/iptv-panel/api.sock</code>, derrière nginx. Servent l'API du panel, l'API Xtream, la lecture et le WebSocket du tableau de bord.</p></div>
+    <div><h3>Réglages</h3><p>Stockés en base, mis en cache dans chaque processus, rechargés par le message Redis <code>settings:changed</code>. Pas de redémarrage pour un changement de réglage.</p></div>
+  </div>
+  <h3>Planificateurs du principal (main seulement)</h3>
+  <div class="tw"><table>
+    <tr><th>Tâche</th><th>Rythme</th><th>Rôle</th></tr>
+    <tr><td>Cron général</td><td>variable</td><td>EPG, expirations, e-mails, rétention des journaux, renouvellement SSL</td></tr>
+    <tr><td>Enregistrements</td><td>15 s</td><td>Capture du direct ou assemblage depuis l'archive, puis création du film</td></tr>
+    <tr><td>Résumés d'audience</td><td>5 min</td><td>Agrège <code>line_activity</code> en tables journalières</td></tr>
+    <tr><td>Dossiers VOD</td><td>réglable</td><td>Surveille les dossiers et alimente la Boîte VOD</td></tr>
+    <tr><td>Listes d'ASN</td><td>14 jours</td><td>Télécharge les ASN datacenter et VPN</td></tr>
+    <tr><td>Surveillance</td><td>par service</td><td>Sondes du status des services</td></tr>
+    <tr><td>Status Discord</td><td>10 s minimum</td><td>Met à jour un message unique par webhook</td></tr>
+    <tr><td>Sauvegardes</td><td>planifié</td><td><code>pg_dump</code> à CPU plafonné, envoi SFTP</td></tr>
+  </table></div>
+</section>
+
+<section id="flux">
+  <h2>Parcours d'un flux en direct</h2>
+  <ol>
+    <li><strong>Authentification.</strong> L'application appelle <code>/live/&lt;utilisateur&gt;/&lt;mot de passe&gt;/&lt;id&gt;.ts</code> ou <code>.m3u8</code>, ou un lien à jeton <code>/play/&lt;jeton&gt;/…</code>. <code>lineAuth</code> vérifie la line, le bouquet, l'expiration et les règles d'accès.</li>
+    <li><strong>Choix du serveur.</strong> <code>loadBalancer</code> choisit le serveur selon le mode réglé (charge, bande passante, serveur imposé). Si ce n'est pas le serveur courant : redirection 302 vers l'edge.</li>
+    <li><strong>Moteur.</strong> Le serveur choisi démarre la chaîne si besoin : un FFmpeg lit la source et écrit <code>hls/&lt;id&gt;/index.m3u8</code> et des segments <code>seg_NNNNN.ts</code> (6 s par défaut).</li>
+    <li><strong>Sortie .ts.</strong> Un relais Node enchaîne les segments en flux continu, avec un préchargement réglable (réduit en mode faible latence). Contrôle toutes les 10 s : expulsion, jeton, existence de la connexion.</li>
+    <li><strong>Sortie .m3u8.</strong> La playlist passe par Node, les segments sont servis par nginx (X-Accel). En qualité adaptative, une playlist maîtresse liste les qualités, écrites dans <code>hls/&lt;id&gt;/q&lt;n&gt;/</code>.</li>
+    <li><strong>Lecteur web.</strong> Variante compatible navigateur dans <code>hls/&lt;id&gt;/web/</code>, produite à la demande. Si la chaîne tourne sur un edge, le main la relaie par <code>/internal/relay</code>.</li>
+  </ol>
+  <div class="grid">
+    <div><h3>Catch-up et timeshift</h3><p>Archive par segments sur le serveur désigné, toujours dans la plus haute qualité. Lecture par <code>/timeshift/…</code>, enregistrements par <code>/internal/archive</code>.</p></div>
+    <div><h3>VOD</h3><p>Fichier local, lien externe relayé ou redirigé. Sondage par ffprobe, fiches TMDB, intro et publicités optionnelles.</p></div>
+    <div><h3>Hors antenne</h3><p>Vidéos de remplacement quand une chaîne est arrêtée, en panne ou que la line expire bientôt.</p></div>
+    <div><h3>Transcodage</h3><p>Profils FFmpeg par chaîne (x264, HEVC, QSV, NVENC selon le matériel). Copie directe par défaut.</p></div>
+  </div>
+</section>
+
+<section id="connexions">
+  <h2>Suivi des connexions</h2>
+  <p>Chaque lecture crée une fiche dans Redis, identifiée par la line et une empreinte de l'IP, du user-agent, du type et du contenu. Durée de vie : 30 s, renouvelée tant que la lecture continue.</p>
+  <ul>
+    <li><code>conn:&lt;id&gt;</code> : la fiche. <code>conns:all</code>, <code>conns:line:&lt;line&gt;</code>, <code>stream:&lt;id&gt;:clients</code> : les index.</li>
+    <li>Chaque ouverture est aussi écrite dans la table <code>line_activity</code> (Connexions, onglet Historique).</li>
+    <li>Expulsion : clés <code>kick:conn:&lt;id&gt;</code> et <code>line:kick:&lt;line&gt;</code>, lues par le relais .ts toutes les 10 s.</li>
+    <li>Depuis la 3.12.2 : un flux .ts qui coule recrée sa fiche si elle a disparu, ou se coupe si le contrôle refuse. Toutes les chaînes .ts d'un même appareil sont comptées.</li>
+  </ul>
+</section>
+
+<section id="securite">
+  <h2>Sécurité</h2>
+  <div class="grid">
+    <div><h3>Comptes du panel</h3><p>JWT, rôles superadmin, admin, revendeur. Droits par groupe puis par compte. Codes d'accès à la page de connexion, liste blanche d'IP admin, bannissement automatique (5 min).</p></div>
+    <div><h3>Lines</h3><p>Limite de connexions, verrou ISP, pays imposé, IP autorisées, user-agents bloqués, blocage des ASN datacenter et VPN avec dérogation par line.</p></div>
+    <div><h3>Routes internes</h3><p><code>/internal/*</code> exige un jeton dérivé d'un secret stocké en base et n'accepte que les IP des serveurs du panel. Rotation des jetons depuis les règles de sécurité.</p></div>
+    <div><h3>IP réelle du client</h3><p>Seul le saut nginx local est cru pour <code>X-Forwarded-For</code>. L'en-tête Cloudflare n'est accepté que depuis les plages Cloudflare.</p></div>
+    <div><h3>Anti-abus</h3><p>Détection de restream (score par line) et de vol de VOD, à partir de l'historique des connexions.</p></div>
+    <div><h3>Journaux</h3><p>Liens, jetons et mots de passe masqués dans les journaux et les diagnostics renvoyés au navigateur.</p></div>
+  </div>
+</section>
+
+<section id="donnees">
+  <h2>Données</h2>
+  <div class="tw"><table>
+    <tr><th>Où</th><th>Quoi</th></tr>
+    <tr><td>PostgreSQL</td><td>Lines, utilisateurs, groupes, packages, bouquets, chaînes, films, séries, épisodes, EPG, serveurs, réglages, tickets, demandes, enregistrements, moniteurs, journaux, <code>line_activity</code> et ses résumés (<code>activity_daily</code>, <code>activity_heat</code>, <code>activity_streams</code>), <code>asn_lists</code>. Schéma tenu par <code>db/migrate.js</code>, 71 migrations.</td></tr>
+    <tr><td>Redis</td><td>Connexions actives, cache d'authentification des lines, bans temporaires, statistiques des serveurs, messages entre processus, jetons de lecture.</td></tr>
+    <tr><td>Disque</td><td><code>DATA_DIR</code> : segments HLS, archive catch-up, enregistrements, publicités, intros, sauvegardes, base DB-IP, cache du Checker.</td></tr>
+    <tr><td>Hors dépôt</td><td><code>backend/.env</code> : accès base et Redis, secrets JWT et de chiffrement, identité du serveur. Jamais dans les archives livrées.</td></tr>
+  </table></div>
+</section>
+
+<section id="modules">
+  <h2>Modules du backend</h2>
+  <p class="muted">Dossier <code>backend/src</code> : 36 services, 28 fichiers de routes, 4 modules Xtream, 2 plugins.</p>
+  <div class="tw"><table>
+    <tr><th>Domaine</th><th>Fichiers principaux</th></tr>
+    <tr><td>Moteur de flux</td><td><code>services/streamManager.js</code>, <code>streamManagerCore.js</code>, <code>abr.js</code>, <code>offair.js</code>, <code>ads.js</code>, <code>edgeProxy.js</code>, <code>lib/tsRetime.js</code></td></tr>
+    <tr><td>Lecture</td><td><code>xtream/playback.js</code>, <code>routes/clientPlayer.js</code>, <code>services/webVod.js</code>, <code>watchUrls.js</code></td></tr>
+    <tr><td>API tierces</td><td><code>xtream/playerApi.js</code>, <code>adminApi.js</code>, <code>stalker.js</code></td></tr>
+    <tr><td>Lines et accès</td><td><code>services/lineAuth.js</code>, <code>routes/lines.js</code>, <code>plugins/auth.js</code>, <code>plugins/security.js</code>, <code>lib/permissions.js</code>, <code>accessCodes.js</code>, <code>trustedPeers.js</code>, <code>geoip.js</code>, <code>services/asnLists.js</code></td></tr>
+    <tr><td>Serveurs</td><td><code>services/serverService.js</code>, <code>loadBalancer.js</code>, <code>routes/servers.js</code>, <code>lib/rpc.js</code>, <code>procList.js</code></td></tr>
+    <tr><td>Contenu</td><td><code>routes/streams.js</code>, <code>vod.js</code>, <code>vodFolders.js</code>, <code>services/tmdbService.js</code>, <code>vodImport.js</code>, <code>vodProbe.js</code>, <code>epgService.js</code>, <code>recordings.js</code>, <code>archiveStorage.js</code></td></tr>
+    <tr><td>Audience</td><td><code>services/activityRollup.js</code>, <code>watchStats.js</code>, <code>restreamDetect.js</code>, <code>routes/stats.js</code>, <code>wrapped.js</code></td></tr>
+    <tr><td>Espace client</td><td><code>routes/clientPortal.js</code>, <code>clientRequests.js</code>, <code>site.js</code>, <code>landing.js</code>, <code>services/clientMail.js</code>, <code>push.js</code></td></tr>
+    <tr><td>Exploitation</td><td><code>services/cron.js</code>, <code>backup.js</code>, <code>monitoring.js</code>, <code>discordStatus.js</code>, <code>mailer.js</code>, <code>domainService.js</code>, <code>checker.js</code>, <code>xuiImport.js</code>, <code>xuiExport.js</code>, <code>routes/search.js</code></td></tr>
+  </table></div>
+</section>
+
+<section id="interfaces">
+  <h2>Interfaces</h2>
+  <div class="grid">
+    <div><h3>Panel</h3><p>React 18, Vite, Tailwind. 37 pages, menu défini dans <code>frontend/src/components/nav.js</code>, onglets pilotés par l'adresse, recherche globale (Ctrl+K), thèmes dont un à menu horizontal. Construit dans <code>frontend/dist</code>.</p></div>
+    <div><h3>Espace client</h3><p>Application séparée dans <code>frontend/client</code> : compte, demandes, tickets, status des services, lecteur web TV, films et séries. Construit dans <code>frontend/dist-client</code>, servi sous <code>/client/</code>.</p></div>
+  </div>
+  <div class="tw"><table>
+    <tr><th>Groupe du menu</th><th>Pages</th></tr>
+    <tr><td>Dashboard</td><td>Dashboard, Live Connections, Tickets, Audience</td></tr>
+    <tr><td>Gestion</td><td>Lines, Utilisateurs, MAG Devices, Enigma2 Devices, Packages</td></tr>
+    <tr><td>Contenu</td><td>Live Streams, Radios, Films, Séries, Épisodes, Pubs, Recordings, Stream Providers, IPTV Checker</td></tr>
+    <tr><td>Catalogue</td><td>Bouquets, Catégories, Ordre des chaînes, Sources EPG, Guide TV, Import, Boîte VOD, Import massif</td></tr>
+    <tr><td>Espace client</td><td>Demandes, Site client, Paramètres</td></tr>
+    <tr><td>Infrastructure</td><td>Serveurs, Load Balancing, Process Monitor, Transcode Profiles</td></tr>
+    <tr><td>Sécurité et accès</td><td>Admins et revendeurs, Groupes et permissions, Access Codes, Règles de sécurité, Bloqué (IP, ASN, user-agents)</td></tr>
+    <tr><td>Anti-abus</td><td>Restream Detection, VOD Theft</td></tr>
+    <tr><td>Logs</td><td>Activité, clients, connexions au panel, erreurs de flux, dossiers VOD, crédits, revendeurs, MAG, moteur, système</td></tr>
+    <tr><td>Système</td><td>Paramètres généraux, Sauvegardes, Import XUI, Status des services, Domaines, Services, E-mails et intégrations</td></tr>
+  </table></div>
+</section>
+
+<section id="nouveau">
+  <h2>Évolutions de la série 3</h2>
+  <ul>
+    <li><strong>3.0.</strong> Menu en groupes repliables, onglets dans l'adresse, pages MAG et Enigma2, mise à jour sans réinstallation des dépendances, workers lancés dès les migrations.</li>
+    <li><strong>3.1 à 3.3.</strong> Restream Detection, Process Monitor, groupes de droits, événements MAG, VOD Theft, Access Codes.</li>
+    <li><strong>3.4 à 3.7.</strong> Lien dédié au lecteur web, sauvegarde à CPU plafonné, page Load Balancing, export XUI, pré-configurateur de profils de transcodage.</li>
+    <li><strong>3.8 à 3.10.</strong> Enregistrements, IPTV Checker, connexion client par e-mail, audience sur résumés journaliers, recherche globale, e-mail du bilan annuel.</li>
+    <li><strong>3.11.</strong> Qualité adaptative (HLS multi-débits), fusion de séries, Boîte VOD plus automatique.</li>
+    <li><strong>3.12.</strong> Listes d'ASN datacenter et VPN, verrouillage des routes internes, correction des connexions .ts invisibles, status des services dans Discord.</li>
+  </ul>
+  <p class="note">Ordre de mise à jour : le main d'abord, puis les edges. Le main applique les migrations ; un edge plus ancien que le main peut lire un schéma qu'il ne connaît pas.</p>
+</section>
+</div>
+
+</body></html>
