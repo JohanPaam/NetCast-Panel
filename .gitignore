@@ -2,3 +2,6 @@ node_modules
 frontend/node_modules
 backend/.env
 *.log
+frontend/dist
+frontend/dist-client
+*.rdb
