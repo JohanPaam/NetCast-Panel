@@ -45,7 +45,7 @@ export default async function streamRoutes(app) {
   };
   registerCrud(app, {
     guards: { read: P('streams_view'), create: P('streams_create'), update: permUpdate, delete: P('streams_delete'), bulk: async (req, reply) => (req.body?.action === 'delete' ? P('streams_delete') : P('streams_bulk'))(req, reply) },
-    table: 'streams', fields: FIELDS, search: ['streams.name', 'streams.epg_channel_id', 'streams.notes', "array_to_string(streams.sources, ' ')"], invalidate: ['cat:live:*'], orderBy: 'streams.stream_order ASC, streams.id ASC',
+    table: 'streams', fields: FIELDS, listMap: liveClients, search: ['streams.name', 'streams.epg_channel_id', 'streams.notes', "array_to_string(streams.sources, ' ')"], invalidate: ['cat:live:*'], orderBy: 'streams.stream_order ASC, streams.id ASC',
     listSelect: `streams.*, c.name AS category_name, ${categoryNamesSql('streams')}, ${bouquetIdsSql('stream', 'streams')}, ${RESTARTS_24H}, p.name AS profile_name`,
     listJoin: 'LEFT JOIN categories c ON c.id = streams.category_id LEFT JOIN transcode_profiles p ON p.id = streams.transcode_profile_id', extraWhere: 'streams.system_key IS NULL',
     customFilters: {
@@ -512,7 +512,13 @@ export default async function streamRoutes(app) {
   /** Historique des redémarrages d'un flux */
 
   /** État runtime en masse (pour la vue liste) */
-  app.get('/state/all', { preHandler: app.authenticate }, async () => many(`SELECT id, status, clients, bitrate_kbps, server_id, pid, restart_count, current_source_idx, last_error, started_at, codec_info, ${RESTARTS_24H} FROM streams WHERE system_key IS NULL`));
+  app.get('/state/all', { preHandler: app.authenticate }, async () => liveClients(await many(`SELECT id, status, clients, bitrate_kbps, server_id, pid, restart_count, current_source_idx, last_error, started_at, codec_info, ${RESTARTS_24H} FROM streams WHERE system_key IS NULL`)));
+}
+
+/** Nombre de clients lu dans Redis au moment de la réponse : la colonne streams.clients n'est rafraîchie que toutes les 10 s par le
+ *  moteur, la fenêtre de détail lit Redis en direct. En cas d'erreur Redis, on garde la colonne en base. */
+async function liveClients(rows) {
+  try { const { streamClientCounts } = await import('../services/lineAuth.js'); const n = await streamClientCounts(rows.map((r) => r.id)); return rows.map((r) => ({ ...r, clients: n[r.id] })); } catch { return rows; }
 }
 
 function normSources(s) {

@@ -76,7 +76,7 @@ export default function Streams({ radio = false }) {
       <div className="min-w-0">
         <div className="font-semibold text-[15px] truncate leading-tight flex items-center gap-1.5"><span className="truncate">{r.name}</span>{r.epg_channel_id && <NowPlaying id={r.id} />}</div>
         <div className="text-xs text-slate-500 truncate mt-0.5">{r.category_names?.length ? r.category_names.join(' · ') : t('Sans catégorie')}</div>
-        <div className="flex items-center gap-1.5 mt-1 text-[10px] text-slate-500 whitespace-nowrap"><span className={`px-1.5 py-px rounded ${r.on_demand ? 'bg-sky-500/15 text-sky-300' : 'bg-violet-500/15 text-violet-300'}`}>{Object.keys(r.server_modes || {}).length ? t('par serveur') : r.on_demand ? 'on-demand' : 'permanent'}</span>{Number(r.tv_archive_hours) > 0 && <span className="px-1.5 py-px rounded bg-amber-500/15 text-amber-300 inline-flex items-center gap-0.5" title={t('Timeshift / catch-up activé : {0} h conservées', r.tv_archive_hours)}><History size={10} />{t('timeshift')} {Number(r.tv_archive_hours) >= 24 ? `${Math.round(Number(r.tv_archive_hours) / 24)} j` : `${r.tv_archive_hours} h`}</span>}<ServersCell r={r} servers={refs.servers} running={runMap[String(r.id)] || []} />{r.sources?.length > 1 && <span>src {(r.current_source_idx || 0) + 1}/{r.sources.length}</span>}{r.bouquet_ids?.length ? <span>{r.bouquet_ids.length} bouquet(s)</span> : null}</div>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1 text-[10px] text-slate-500 whitespace-nowrap"><span className={`px-1.5 py-px rounded ${r.on_demand ? 'bg-sky-500/15 text-sky-300' : 'bg-violet-500/15 text-violet-300'}`}>{Object.keys(r.server_modes || {}).length ? t('par serveur') : r.on_demand ? 'on-demand' : 'permanent'}</span>{Number(r.tv_archive_hours) > 0 && <span className="px-1.5 py-px rounded bg-amber-500/15 text-amber-300 inline-flex items-center gap-0.5" title={t('Timeshift / catch-up activé : {0} h conservées', r.tv_archive_hours)}><History size={10} />{t('timeshift')} {Number(r.tv_archive_hours) >= 24 ? `${Math.round(Number(r.tv_archive_hours) / 24)} j` : `${r.tv_archive_hours} h`}</span>}<ServersCell r={r} servers={refs.servers} running={runMap[String(r.id)] || []} details={runDetails[String(r.id)]} />{r.sources?.length > 1 && <span>src {(r.current_source_idx || 0) + 1}/{r.sources.length}</span>}{r.bouquet_ids?.length ? <span>{r.bouquet_ids.length} bouquet(s)</span> : null}</div>
       </div></div> },
     { key: 'status', label: t('État'), render: (r) => <UptimeBadge r={{ ...r, status: eff(r) }} details={runDetails[String(r.id)]} servers={refs.servers} /> },
     { key: 'info', label: t('Qualité'), render: (r) => <QualityCell r={r} /> },
@@ -149,8 +149,12 @@ export default function Streams({ radio = false }) {
   );
 }
 
-/** Serveurs du flux : cibles (diffusent aux clients) avec point vert si en cours, origine du flux (source ou relais), maîtres de relais en interne */
-function ServersCell({ r, servers, running }) {
+/** Serveurs du flux : cibles (diffusent aux clients) avec point vert si en cours, origine du flux (source ou relais), maîtres de relais en interne.
+ *  Au plus 2 serveurs dans la ligne, puis « +N » qui ouvre la liste complète (la ligne ne s'élargit plus avec le nombre de serveurs). */
+function ServersCell({ r, servers, running, details }) {
+  const [open, setOpen] = useState(null); // { x, y, w } position du détail (portal, position fixe : jamais rogné par le tableau)
+  const btnRef = useRef();
+  useEffect(() => { if (!open) return; const close = () => setOpen(null); const onScroll = (e) => { if (!e.target.closest?.('[data-servers-pop]')) close(); }; const onDoc = (e) => { if (!e.target.closest?.('[data-servers-pop]') && e.target !== btnRef.current) close(); }; window.addEventListener('scroll', onScroll, true); window.addEventListener('resize', close); document.addEventListener('mousedown', onDoc); return () => { window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', close); document.removeEventListener('mousedown', onDoc); }; }, [open]);
   const main = servers.find((x) => x.type === 'main');
   const targets = r.server_ids?.length ? r.server_ids.map(Number) : (main ? [main.id] : []);
   const name = (id) => servers.find((x) => x.id === Number(id))?.name || `#${id}`;
@@ -158,12 +162,37 @@ function ServersCell({ r, servers, running }) {
   const shown = new Set();
   // chaîne « source → relais → serveur qui diffuse » : ex. main → edge-1
   const modes = r.server_modes || {};
-  const items = targets.map((id) => { const m = Number(r.relay_map?.[String(id)] || 0); shown.add(id); if (m) shown.add(m); const mode = modes[String(id)]; return (
+  const list = targets.map((id) => { const m = Number(r.relay_map?.[String(id)] || 0); shown.add(id); if (m) shown.add(m); return { id, m, mode: modes[String(id)] }; });
+  const items = list.map(({ id, m, mode }) => (
     <span key={id} className={`inline-flex items-center gap-1 rounded px-1.5 py-px ${mode === 'on_demand' ? 'bg-sky-500/10' : mode === 'active' ? 'bg-violet-500/10' : 'bg-bg-4/60'}`} title={(m ? t('{0} diffuse aux clients, flux récupéré depuis {1} (relais interne)', name(id), name(m)) : t('{0} diffuse aux clients, flux pris directement à la source', name(id))) + (mode ? ` — ${mode === 'active' ? t('actif (permanent) sur ce serveur') : t('on-demand sur ce serveur')}` : '')}>
       {m ? <><Dot id={m} /><span>{name(m)}</span><span className="text-slate-500">→</span></> : null}<Dot id={id} /><span className="text-slate-300">{name(id)}</span>{mode && <span className={`text-[9px] uppercase ${mode === 'active' ? 'text-violet-300' : 'text-sky-300'}`}>{mode === 'active' ? 'A' : 'OD'}</span>}
-    </span>); });
-  const relayOnly = running.filter((id) => !shown.has(id)).map((id) => <span key={`m${id}`} className="text-slate-600" title={t('{0} fait tourner le flux uniquement pour alimenter un relais (pas de clients)', name(id))}>{name(id)} (relais)</span>);
-  return <>{items}{relayOnly}</>;
+    </span>));
+  const relayIds = running.filter((id) => !shown.has(id));
+  const relayOnly = relayIds.map((id) => <span key={`m${id}`} className="text-slate-600" title={t('{0} fait tourner le flux uniquement pour alimenter un relais (pas de clients)', name(id))}>{name(id)} (relais)</span>);
+  const all = [...items, ...relayOnly];
+  if (all.length <= 2) return <>{all}</>;
+  const toggle = (e) => { e.stopPropagation(); if (open) return setOpen(null); const b = e.currentTarget.getBoundingClientRect(); const w = Math.min(360, window.innerWidth - 16); setOpen({ w, x: Math.max(8, Math.min(b.left, window.innerWidth - w - 8)), y: Math.min(b.bottom + 6, Math.max(8, window.innerHeight - 328)) }); };
+  const viewers = (id) => { const n = (details || []).find((d) => d.server_id === id)?.clients; return <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${(n || 0) > 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-bg-4 text-slate-500'}`}><Users size={11} />{n ?? '—'}</span>; };
+  const state = (id, mode) => <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs"><Dot id={id} />{running.includes(id) ? t('en cours') : t('arrêté')}{mode && <span className={`text-[9px] uppercase ${mode === 'active' ? 'text-violet-300' : 'text-sky-300'}`}>{mode === 'active' ? 'A' : 'OD'}</span>}</span>;
+  return <>{all.slice(0, 2)}
+    <button ref={btnRef} type="button" className="badge bg-bg-4 text-slate-300 font-mono hover:bg-bg-3" title={t('Diffusé par {0} serveurs : cliquez pour le détail', all.length)} onClick={toggle}>+{all.length - 2}</button>
+    {open && createPortal(<div data-servers-pop style={{ position: 'fixed', left: open.x, top: open.y, width: open.w, maxHeight: 320 }} className="z-[100] overflow-y-auto rounded-xl border border-line bg-bg-2 shadow-2xl p-3 text-sm whitespace-normal" onClick={(e) => e.stopPropagation()}>
+      <div className="flex items-center justify-between mb-2"><div className="text-[11px] uppercase tracking-wide text-slate-500">{t('Serveurs')} ({all.length})</div><button className="btn-icon !p-0.5" onClick={() => setOpen(null)}><X size={14} /></button></div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-4 gap-y-1 items-center">
+        <div className="text-[11px] text-slate-500">{t('Serveur')}</div><div className="text-[11px] text-slate-500">{t('État')}</div><div className="text-[11px] text-slate-500 text-right">{t('Spectateurs')}</div>
+        {list.map(({ id, m, mode }) => <Fragment key={id}>
+          <div className="min-w-0 py-1 border-t border-line/50"><div className="font-medium truncate">{name(id)}</div>{m ? <div className="text-[11px] text-slate-500 truncate" title={t('Relais interne : {0} récupère le flux depuis {1}', name(id), name(m))}>{name(m)} → {name(id)}</div> : <div className="text-[11px] text-slate-500">{t('source directe')}</div>}</div>
+          <div className="py-1 border-t border-line/50">{state(id, mode)}</div>
+          <div className="py-1 border-t border-line/50 text-right">{viewers(id)}</div>
+        </Fragment>)}
+        {relayIds.map((id) => <Fragment key={`m${id}`}>
+          <div className="min-w-0 py-1 border-t border-line/50"><div className="font-medium truncate" title={t('{0} fait tourner le flux uniquement pour alimenter un relais (pas de clients)', name(id))}>{name(id)} (relais)</div></div>
+          <div className="py-1 border-t border-line/50">{state(id)}</div>
+          <div className="py-1 border-t border-line/50 text-right">{viewers(id)}</div>
+        </Fragment>)}
+      </div>
+    </div>, document.body)}
+  </>;
 }
 
 const MODE_ZONES = [

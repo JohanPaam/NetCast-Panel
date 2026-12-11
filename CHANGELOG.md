@@ -1,5 +1,18 @@
 # Historique des versions — NetCast
 
+## [3.14.4] — 2026-12-11 — Page Streams : nombre de clients exact, colonne des serveurs compacte
+
+### Le nombre de clients de la liste correspond à la fenêtre de détail
+La liste des streams pouvait afficher plus de clients que la fenêtre qui s'ouvre en cliquant sur le chiffre (par exemple 3 dans la liste, 1 ou 2 dans la fenêtre). La liste reprenait un chiffre enregistré toutes les 10 secondes par le moteur de flux, alors que la fenêtre compte les connexions réellement ouvertes à l'instant. La liste compte maintenant de la même façon que la fenêtre, au moment où elle s'affiche.
+
+À savoir : le tri par nombre de clients s'appuie toujours sur le chiffre enregistré par le moteur. L'ordre peut donc avoir quelques secondes de retard sur les chiffres affichés.
+
+### La liste ne s'élargit plus quand un stream tourne sur beaucoup de serveurs
+Sous le nom de la chaîne, deux serveurs au plus sont affichés, suivis d'une pastille « +N ». Un clic sur la pastille ouvre la liste complète : nom du serveur, origine du flux (source directe ou relais), état (en cours ou arrêté) et nombre de spectateurs. Les étiquettes passent à la ligne au lieu d'élargir le tableau.
+
+### Mise à jour
+Main puis edges. La colonne des serveurs ne concerne que le main. Aucune migration.
+
 ## [3.14.3] — 2026-12-11 — Nettoyage avant publication du code
 
 ### Identifiants internes rendus neutres

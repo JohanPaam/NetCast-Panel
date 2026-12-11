@@ -11,7 +11,7 @@ import { cacheDelPattern } from './redis.js';
  * })
  */
 export function registerCrud(app, opts) {
-  const { table, fields, search = ['name'], role = 'admin', orderBy = 'id DESC', onChange, listSelect = '*', listJoin = '', extraWhere = '', invalidate = [], customFilters = {}, sortCols = {} } = opts;
+  const { table, fields, search = ['name'], role = 'admin', orderBy = 'id DESC', onChange, listSelect = '*', listJoin = '', extraWhere = '', invalidate = [], customFilters = {}, sortCols = {}, listMap = null } = opts;
   const guard = app.requireRole(role);
   const G = { read: guard, create: guard, update: guard, delete: guard, bulk: guard, ...(opts.guards || {}) };
   const bump = async (req, action, id, details) => {
@@ -46,7 +46,7 @@ export function registerCrud(app, opts) {
     const off = (Math.max(Math.trunc(Number(page)) || 1, 1) - 1) * lim;
     const total = (await one(`SELECT count(*)::int AS n FROM ${table} ${listJoin} ${w}`, params)).n;
     const rows = await many(`SELECT ${listSelect} FROM ${table} ${listJoin} ${w} ORDER BY ${order} LIMIT ${lim} OFFSET ${off}`, params);
-    return { rows, total, page: Number(page), limit: lim };
+    return { rows: listMap ? await listMap(rows) : rows, total, page: Number(page), limit: lim }; // listMap : complète les lignes de la page (ex. compteur lu dans Redis)
   });
 
   app.get('/:id', { preHandler: G.read }, async (req, reply) => {

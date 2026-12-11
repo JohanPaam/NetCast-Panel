@@ -314,3 +314,14 @@ export async function lineContent(line) {
   lset(localContent, key, content);
   return content;
 }
+
+/** Nombre de connexions vivantes par flux → { id: n }. Même règle que la fenêtre de détail (readConns) : un membre de
+ *  stream:<id>:clients ne compte que si sa fiche conn: existe encore. Un seul pipeline pour toute la liste. */
+const COUNT_ALIVE = "local n=0 for _,c in ipairs(redis.call('smembers',KEYS[1])) do if redis.call('hexists','conn:'..c,'ip')==1 then n=n+1 end end return n";
+export async function streamClientCounts(ids) {
+  if (!ids.length) return {};
+  const pipe = redis.pipeline(); for (const id of ids) pipe.eval(COUNT_ALIVE, 1, `stream:${id}:clients`);
+  const res = await pipe.exec();
+  const err = res.find(([e]) => e); if (err) throw err[0];
+  return Object.fromEntries(ids.map((id, i) => [id, Number(res[i][1]) || 0]));
+}
