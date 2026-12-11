@@ -1,0 +1,543 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  iptv-panel-helper — actions système exécutées en root pour le panel (via sudo, sans mot de passe)
+#  Installé par install.sh dans /usr/local/sbin, autorisé dans /etc/sudoers.d/iptv-panel
+#
+#    iptv-panel-helper domains <domaine> [domaine…]     -> server_name Nginx (plusieurs domaines par serveur)
+#    iptv-panel-helper ssl <email> <domaine> [domaine…]   -> certificat Let's Encrypt (certbot --nginx), HTTP conservé pour les lecteurs
+#    iptv-panel-helper ssl-renew                          -> renouvellement (certbot renew)
+#    iptv-panel-helper cloudflare on|off                  -> IP réelle des clients derrière le proxy Cloudflare (module real_ip)
+#    iptv-panel-helper cloudflare-token <jeton|->                -> jeton API Cloudflare pour le défi DNS-01 (SSL sans port 80 / derrière le proxy)
+#    iptv-panel-helper acme-setup                                -> dossier + location nginx des défis HTTP-01
+#    iptv-panel-helper ssl-check <domaine> [domaine…]        -> diagnostic HTTP-01 : le défi est-il joignable sur chaque domaine ? (autre vhost, redirection, port 80…)
+#    iptv-panel-helper proxy-main <hôte-main> <d1,d2|->       -> (edge) bloc nginx qui relaie ces domaines vers le main (espace client, API Xtream, panel)
+#    iptv-panel-helper trusted-proxies <ip1,ip2|->             -> (main) IP réelle des visiteurs passés par un edge « proxy » (X-Forwarded-For)
+#    iptv-panel-helper allow-edge <ip>                    -> ouvre PostgreSQL + Redis du main à cet edge (pg_hba, listen, requirepass, ufw)
+#    iptv-panel-helper revoke-edge <ip>
+#    iptv-panel-helper archive-mount | archive-umount | archive-status | archive-dir <chemin>  -> stockage des replays : SFTP distant par clé SSH (sshfs, service iptv-archive-sftp) ou dossier local
+#    iptv-panel-helper nginx-reload
+#    iptv-panel-helper status
+# ============================================================================
+set -euo pipefail
+SITE=/etc/nginx/sites-available/iptv-panel
+CF_CONF=/etc/nginx/conf.d/iptv-cloudflare-realip.conf
+cmd="${1:-}"; shift || true
+
+valid_domain() { [[ "$1" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; }
+# applique la configuration nginx : reload s'il tourne, sinon démarrage (et activation au boot)
+nginx_apply() { nginx -t >/dev/null 2>&1 || { nginx -t 2>&1 | tail -3; return 1; }; if systemctl is-active --quiet nginx; then systemctl reload nginx; else systemctl enable --now nginx >/dev/null 2>&1 || systemctl start nginx; echo "nginx démarré (il était arrêté)"; fi; }
+# retire des noms de la directive server_name d'un fichier (tous les blocs, y compris le bloc 443 créé par certbot)
+strip_names() { local f="$1"; shift; [[ -f "$f" ]] || return 0; local d; for d in "$@"; do sed -i -E "/^\s*server_name /s/(\s)${d//./\\.}(\s|;)/\1\2/g; /^\s*server_name /s/([^[:space:]])[[:space:]]{2,}/\1 /g; /^\s*server_name /s/ ;/;/; /^\s*server_name;/s/server_name;/server_name _;/" "$f"; done; }
+
+set_domains() {
+  local names="$*"
+  [[ -f "$SITE" ]] || { echo "config nginx introuvable"; exit 1; }
+  # server_name de TOUS les blocs du site (:80 et le bloc 443 créé par certbot) — un domaine retiré ne doit plus y traîner
+  sed -i -E "s/^(\s*)server_name .*;/\1server_name ${names} _;/" "$SITE"
+  # ces domaines ne doivent pas aussi figurer dans le bloc proxy (sinon « conflicting server name »)
+  [[ -n "$names" ]] && strip_names /etc/nginx/sites-available/iptv-panel-proxy $names
+  nginx_apply
+  echo "server_name = ${names}"
+}
+
+case "$cmd" in
+  domains)
+    for d in "$@"; do valid_domain "$d" || { echo "domaine invalide : $d"; exit 2; }; done
+    set_domains "$@"
+    ;;
+  ports)
+    # ports additionnels : "ports <http1,http2|-> <https1,https2|->" — lignes marquées "# extra-port" dans le site nginx
+    [[ -f "$SITE" ]] || { echo "config nginx introuvable"; exit 1; }
+    sed -i '/# extra-port$/d' "$SITE"
+    http="${1:-}"; https="${2:-}"
+    for p in ${http//,/ }; do
+      [[ "$p" =~ ^[0-9]+$ ]] && (( p > 0 && p < 65536 )) || { echo "port invalide : $p"; continue; }
+      sed -i -E "0,/^(\s*)listen 80 default_server;/s//\1listen 80 default_server;\n\1listen ${p}; # extra-port/" "$SITE"
+      command -v ufw >/dev/null 2>&1 && ufw allow "${p}/tcp" >/dev/null 2>&1 || true
+      echo "HTTP +${p}"
+    done
+    if [[ "$https" != "-" && -n "$https" ]]; then
+      if grep -qE '^\s*listen 443 ssl' "$SITE"; then
+        for p in ${https//,/ }; do
+          [[ "$p" =~ ^[0-9]+$ ]] && (( p > 0 && p < 65536 )) || { echo "port invalide : $p"; continue; }
+          sed -i -E "0,/^(\s*)listen 443 ssl[^;]*;/s//&\n\1listen ${p} ssl; # extra-port/" "$SITE"
+          command -v ufw >/dev/null 2>&1 && ufw allow "${p}/tcp" >/dev/null 2>&1 || true
+          echo "HTTPS +${p}"
+        done
+      else echo "HTTPS additionnels ignorés : générez d'abord le certificat SSL (bloc 443 absent)"; fi
+    fi
+    nginx_apply && echo "ports OK"
+    ;;
+  authorize-key)
+    # clé SSH temporaire (promotion d'un edge en main depuis le panel) : "add <clé publique en hexadécimal>" / "remove"
+    f=/root/.ssh/authorized_keys; mkdir -p /root/.ssh; chmod 700 /root/.ssh; touch "$f"; chmod 600 "$f"
+    sed -i '/ # iptv-promote$/d' "$f"
+    if [[ "${1:-}" == "add" ]]; then
+      [[ "${2:-}" =~ ^[0-9a-fA-F]+$ ]] || { echo "clé invalide"; exit 2; }
+      key=$(python3 -c 'import sys,binascii;print(binascii.unhexlify(sys.argv[1]).decode())' "$2") || { echo "clé illisible"; exit 2; }
+      [[ "$key" =~ ^ssh-(ed25519|rsa)\ [A-Za-z0-9+/=]+ ]] || { echo "clé invalide"; exit 2; }
+      echo "${key%% *} ${key#* } # iptv-promote" | awk '{print $1" "$2" # iptv-promote"}' >>"$f"
+      echo "authorize-key : ajoutée (temporaire)"
+    else echo "authorize-key : retirée"; fi
+    ;;
+  retire-main)
+    # ancien main remplacé : arrêt + désactivation du panel dans 5 s (les flux FFmpeg sont coupés aussi : ils tournent désormais sur le nouveau main)
+    nohup bash -c 'sleep 5; systemctl disable --now iptv-panel' >/dev/null 2>&1 &
+    echo "retire-main : ce panel s'arrête dans 5 s"
+    ;;
+  acme-setup)
+    # conf force-https sans test du schéma (2.9.10) : boucle de redirection sur les blocs 443 dupliqués par certbot → corrigée
+    f=/etc/nginx/conf.d/iptv-panel-force-https.conf
+    if [[ -f "$f" ]] && ! grep -q '\$scheme' "$f"; then sed -i 's/^map "\$iptv_force_https\$iptv_acme_uri" \$iptv_do_https .*/map "$scheme$iptv_force_https$iptv_acme_uri" $iptv_do_https { default 0; "http10" 1; }/' "$f"; grep -q 'iptv_acme_uri' "$f" || { echo 'map $request_uri $iptv_acme_uri { default 0; ~^/\.well-known/acme-challenge/ 1; }' >>"$f"; echo 'map "$scheme$iptv_force_https$iptv_acme_uri" $iptv_do_https { default 0; "http10" 1; }' >>"$f"; }; fi
+    [[ -f /etc/iptv-panel/proxy-main.conf ]] && "$0" proxy-main --refresh >/dev/null 2>&1
+    # dossier des défis HTTP-01 + location nginx dédiée (installations antérieures à la 2.9.6 : insérée après le listen 80)
+    mkdir -p /var/www/iptv-acme/.well-known/acme-challenge; chmod -R 755 /var/www/iptv-acme
+    if [[ -f "$SITE" ]] && ! grep -q 'acme-challenge' "$SITE"; then
+      sed -i -E '0,/^(\s*)listen 80 default_server;/s//\1listen 80 default_server;\n\1location ^~ \/.well-known\/acme-challenge\/ { root \/var\/www\/iptv-acme; default_type text\/plain; } # acme/' "$SITE"
+      nginx_apply
+    fi
+    echo "ACME OK"
+    ;;
+  ytdlp-update)
+    # yt-dlp : (ré)installe / met à jour le binaire officiel (les plateformes changent souvent ; cron hebdomadaire)
+    bin=/usr/local/bin/yt-dlp
+    if curl -fsSL --max-time 60 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o "$bin.new" && [[ -s "$bin.new" ]]; then chmod 755 "$bin.new"; mv -f "$bin.new" "$bin"; echo "yt-dlp $("$bin" --version)"; else rm -f "$bin.new"; echo "yt-dlp : téléchargement impossible ($( [[ -x "$bin" ]] && "$bin" --version || echo absent ))"; exit 1; fi
+    ;;
+  cloudflare-token)
+    # jeton API Cloudflare (Zone.DNS:Edit) pour le défi DNS-01 : "-" = supprimer. Fichier 600, lu uniquement par certbot.
+    mkdir -p /etc/iptv-panel; f=/etc/iptv-panel/cloudflare.ini
+    if [[ "${1:-}" == "-" || -z "${1:-}" ]]; then rm -f "$f"; echo "cloudflare-token : retiré"
+    else printf 'dns_cloudflare_api_token = %s\n' "$1" >"$f"; chmod 600 "$f"; echo "cloudflare-token : enregistré"; fi
+    ;;
+  ssl-check)
+    # (errexit / pipefail désactivés : grep sans résultat ou curl en échec font partie du diagnostic, pas des erreurs du script)
+    set +e; set +o pipefail
+    # Diagnostic du défi HTTP-01 : fichier de test dans le webroot ACME, lecture via chaque domaine (DNS public) ; vhost concurrent ; port 80
+    "$0" acme-setup >/dev/null 2>&1 || true
+    tok="iptv-check-$(date +%s)-$RANDOM"; echo "$tok" >"/var/www/iptv-acme/.well-known/acme-challenge/$tok"
+    rc=0
+    myip=$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
+    for d in "$@"; do
+      valid_domain "$d" || continue
+      # DNS vu depuis Internet (résolveurs publics) : un enregistrement A pas encore propagé est la cause n°1 d'échec juste après un changement
+      pub=""; if command -v dig >/dev/null 2>&1; then pub=$(dig +short +time=3 +tries=1 @1.1.1.1 A "$d" 2>/dev/null | grep -E '^[0-9.]+$' | head -1); [[ -z "$pub" ]] && pub=$(dig +short +time=3 +tries=1 @8.8.8.8 A "$d" 2>/dev/null | grep -E '^[0-9.]+$' | head -1); fi
+      [[ -z "$pub" ]] && pub=$(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | head -1)
+      # DNS non résoluble d'ici (résolveurs publics bloqués ?) : on ne conclut pas, le test HTTP ci-dessous tranche
+      if [[ -n "$pub" && -n "$myip" && "$pub" != "$myip" ]]; then
+        if [[ -f /etc/iptv-panel/cloudflare.ini ]]; then echo "CHECK INFO ${d} : DNS public → ${pub} (ce serveur : ${myip}) — proxy Cloudflare ou autre serveur ; défi DNS utilisé"
+        else
+          # les caches publics ont encore l'ancienne IP : on interroge les serveurs AUTORITAIRES de la zone (comme Let's Encrypt).
+          # S'ils donnent déjà ce serveur, la propagation est juste en cours → on tente le certificat avec un test local du bloc nginx.
+          auth=""; if command -v dig >/dev/null 2>&1; then
+            zone="$d"; while [[ "$zone" == *.*.* ]]; do ns=$(dig +short +time=3 +tries=1 NS "$zone" 2>/dev/null | head -1); [[ -n "$ns" ]] && break; zone="${zone#*.}"; done
+            [[ -z "${ns:-}" ]] && ns=$(dig +short +time=3 +tries=1 NS "$zone" 2>/dev/null | head -1)
+            [[ -n "${ns:-}" ]] && auth=$(dig +short +time=3 +tries=1 @"${ns%.}" A "$d" 2>/dev/null | grep -E '^[0-9.]+$' | head -1)
+          fi
+          if [[ -n "$auth" && "$auth" == "$myip" ]]; then
+            lb=$(curl -4 -sS --max-time 8 --resolve "${d}:80:127.0.0.1" "http://${d}/.well-known/acme-challenge/${tok}" 2>/dev/null || true)
+            if [[ "$lb" == "$tok" ]]; then echo "CHECK OK ${d} : DNS autoritaire → ${myip} (caches publics encore sur ${pub}, propagation en cours) — Let's Encrypt interroge les serveurs autoritaires, on tente"; continue
+            else echo "CHECK KO ${d} : DNS autoritaire OK (${myip}) mais le bloc nginx local ne sert pas le défi (HTTP) — Domaines → « Appliquer » puis réessayez"; rc=1; continue; fi
+          fi
+          echo "CHECK KO ${d} : DNS public → ${pub}, ce serveur = ${myip}$( [[ -n "$auth" ]] && echo ", DNS autoritaire → ${auth}" ) (changement DNS pas encore fait ou pas propagé, ou domaine pointant ailleurs) — nouvel essai automatique toutes les 15 min"; rc=1; continue
+        fi
+      fi
+      other=$(grep -rlE "server_name[^;]*(^|[[:space:]])${d//./\\.}([[:space:]]|;)" /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | grep -v "/iptv-panel$" | grep -v iptv-panel-proxy | head -2 | tr '\n' ' ')
+      # test HTTP vers l'IP vue depuis Internet (jamais via le résolveur local, dont le cache peut encore pointer l'ancien serveur)
+      tgt="${pub:-$myip}"; rsv=(); [[ -n "$tgt" ]] && rsv=(--resolve "${d}:80:${tgt}")
+      r=$(curl -4 -sS -o /dev/null --max-time 12 "${rsv[@]}" -w '%{http_code} %{redirect_url}' "http://${d}/.well-known/acme-challenge/${tok}" 2>&1 || true)
+      code=$(grep -oE '^[0-9]{3}' <<<"$r" || echo 000); redir=${r#* }; [[ "$redir" == "$r" ]] && redir=""
+      body=$(curl -4 -sS -L --max-time 12 "${rsv[@]}" "http://${d}/.well-known/acme-challenge/${tok}" 2>/dev/null || true)
+      if [[ "$body" == "$tok" ]]; then echo "CHECK OK ${d} : défi HTTP-01 joignable"
+      else
+        rc=1
+        case "$code" in
+          000) if grep -q 'Could not resolve' <<<"$r"; then echo "CHECK KO ${d} : ce nom n'a pas d'enregistrement DNS (ou pas encore propagé) — vérifiez l'enregistrement A chez votre registrar ; nouvel essai automatique toutes les 15 min"; else echo "CHECK KO ${d} : port 80 injoignable (${r%%$'\n'*}) — pare-feu / hébergeur ; nouvel essai automatique toutes les 15 min"; fi;;
+          301|302|307|308) echo "CHECK KO ${d} : redirigé vers ${redir} avant le défi (HTTPS forcé par un autre bloc nginx ou par Cloudflare « Always use HTTPS »)";;
+          *) echo "CHECK KO ${d} : HTTP ${code} depuis ${tgt:-?} — le défi n'est pas servi par le bloc nginx du panel$( [[ -n "$tgt" && -n "$myip" && "$tgt" != "$myip" ]] && echo " (cette IP n'est pas ce serveur : DNS encore sur l'ancien ?)" )";;
+        esac
+        [[ -n "$other" ]] && echo "   → ${d} est déclaré dans un autre bloc nginx : ${other}(ce bloc répond à sa place ; ajoutez-y « location ^~ /.well-known/acme-challenge/ { root /var/www/iptv-acme; } » ou retirez ce domaine de ce bloc)"
+        [[ -z "$other" && "$code" == "404" ]] && echo "   → le domaine est peut-être servi par un autre serveur / conteneur sur cette IP, ou le DNS public ne pointe pas (encore) ici"
+      fi
+    done
+    rm -f "/var/www/iptv-acme/.well-known/acme-challenge/$tok"
+    exit $rc
+    ;;
+  ssl)
+    set +e; set +o pipefail  # un certbot en échec doit être lu (PIPESTATUS), pas faire sortir le script
+    email="${1:-}"; shift || true
+    [[ "$email" =~ ^[^@]+@[^@]+\.[a-z]+$ ]] || { echo "email invalide"; exit 2; }
+    [[ $# -ge 1 ]] || { echo "au moins un domaine requis"; exit 2; }
+    for d in "$@"; do valid_domain "$d" || { echo "domaine invalide : $d"; exit 2; }; done
+    export DEBIAN_FRONTEND=noninteractive
+    command -v certbot >/dev/null 2>&1 || apt-get install -y -qq certbot python3-certbot-nginx >/dev/null
+    "$0" acme-setup >/dev/null 2>&1 || true
+    # Pré-contrôle par domaine (sauf défi DNS Cloudflare) : les domaines dont le défi HTTP n'est pas joignable (DNS pas propagé, autre vhost…)
+    # sont ÉCARTÉS de la demande au lieu de la faire échouer pour tous — ils seront retentés automatiquement par le panel.
+    ok_domains=(); ko_lines=""
+    if [[ -f /etc/iptv-panel/cloudflare.ini ]]; then ok_domains=("$@")
+    else
+      check=$("$0" ssl-check "$@" 2>/dev/null || true)
+      for d in "$@"; do if grep -q "^CHECK OK ${d} " <<<"$check"; then ok_domains+=("$d"); else ko_lines+="$(grep -m1 "^CHECK KO ${d} " <<<"$check" || echo "CHECK KO ${d} : défi injoignable")"$'\n'; fi; done
+      [[ -n "$ko_lines" ]] && printf '%s' "$ko_lines"
+      if [[ ${#ok_domains[@]} -eq 0 ]]; then echo "SSL ÉCHEC pour : $* — aucun domaine ne passe le pré-contrôle (voir CHECK KO ci-dessus)"; exit 1; fi
+    fi
+    set -- "${ok_domains[@]}"
+    # domaines relayés (bloc proxy) : traités à part, sans installateur nginx — certbot choisissait parfois le bloc du site
+    # principal (« Successfully deployed certificate … to sites-enabled/iptv-panel ») et le domaine finissait sur le Node local
+    proxy_doms=(); site_doms=()
+    if [[ -f /etc/iptv-panel/proxy-main.conf ]]; then . /etc/iptv-panel/proxy-main.conf; for d in "$@"; do if grep -qw "$d" <<<"${PROXY_NAMES:-}"; then proxy_doms+=("$d"); else site_doms+=("$d"); fi; done; else site_doms=("$@"); fi
+    prc=0
+    if [[ ${#proxy_doms[@]} -gt 0 ]]; then
+      pargs=(); for d in "${proxy_doms[@]}"; do pargs+=(-d "$d"); done
+      pcommon=(certonly --non-interactive --agree-tos --keep-until-expiring --expand --cert-name "iptv-proxy-${proxy_doms[0]}" -m "$email" "${pargs[@]}")
+      if [[ -f /etc/iptv-panel/cloudflare.ini ]]; then python3 -c 'import certbot_dns_cloudflare' 2>/dev/null || apt-get install -y -qq python3-certbot-dns-cloudflare >/dev/null; echo "méthode (proxy) : DNS-01 (Cloudflare)"; timeout 420 certbot -a dns-cloudflare --dns-cloudflare-credentials /etc/iptv-panel/cloudflare.ini --dns-cloudflare-propagation-seconds 30 "${pcommon[@]}" 2>&1 | tail -12; prc=${PIPESTATUS[0]}
+      else echo "méthode (proxy) : HTTP-01 (webroot, certonly)"; timeout 300 certbot -a webroot -w /var/www/iptv-acme "${pcommon[@]}" 2>&1 | tail -12; prc=${PIPESTATUS[0]}; fi
+      "$0" proxy-main --refresh 2>&1 | sed 's/^/  /'
+      [[ $prc -eq 0 ]] && echo "SSL OK (proxy) pour : ${proxy_doms[*]}" || echo "SSL ÉCHEC (proxy) pour : ${proxy_doms[*]}"
+    fi
+    set -- "${site_doms[@]}"
+    if [[ $# -eq 0 ]]; then [[ -n "$ko_lines" ]] && echo "SSL IGNORÉ (à retenter) : $(grep -o 'CHECK KO [^ ]*' <<<"$ko_lines" | awk '{print $3}' | tr '\n' ' ')"; exit $prc; fi
+    args=(); for d in "$@"; do args+=(-d "$d"); done
+    # « Another instance of Certbot is already running » : une exécution précédente bloquée (> 5 min) est tuée, les verrous orphelins retirés
+    for pid in $(pgrep -f '/certbot' 2>/dev/null); do age=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -dc 0-9); [[ -n "$age" && "$age" -gt 300 ]] && { kill -9 "$pid" 2>/dev/null && echo "certbot bloqué (pid $pid, ${age}s) arrêté"; }; done
+    pgrep -f '/certbot' >/dev/null 2>&1 || rm -f /var/lib/letsencrypt/.certbot.lock /etc/letsencrypt/.certbot.lock /var/log/letsencrypt/.certbot.lock 2>/dev/null
+    systemctl is-active --quiet nginx || { systemctl start nginx 2>/dev/null && echo "nginx démarré (il était arrêté)"; }
+    # --no-redirect : on garde le HTTP pour les applications IPTV, HTTPS pour le panel / les apps qui le demandent
+    common=(-i nginx --non-interactive --agree-tos --no-redirect --keep-until-expiring --expand -m "$email" "${args[@]}")
+    rc=1
+    if [[ -f /etc/iptv-panel/cloudflare.ini ]]; then
+      # 1) défi DNS-01 via l'API Cloudflare : fonctionne derrière le proxy Cloudflare, sans port 80, sans que la CA ait à joindre ce serveur
+      python3 -c 'import certbot_dns_cloudflare' 2>/dev/null || apt-get install -y -qq python3-certbot-dns-cloudflare >/dev/null
+      echo "méthode : DNS-01 (Cloudflare)"
+      timeout 420 certbot -a dns-cloudflare --dns-cloudflare-credentials /etc/iptv-panel/cloudflare.ini --dns-cloudflare-propagation-seconds 30 "${common[@]}" 2>&1 | tail -20; rc=${PIPESTATUS[0]}
+    fi
+    if [[ $rc -ne 0 ]]; then
+      # 2) défi HTTP-01 par webroot : le fichier de défi est servi par la location /.well-known/acme-challenge/ (pas de configuration
+      #    nginx temporaire à vérifier — c'est cette étape du plugin --nginx qui échoue avec « Certificate Authority failed to verify… »)
+      echo "méthode : HTTP-01 (webroot)"
+      timeout 300 certbot -a webroot -w /var/www/iptv-acme "${common[@]}" 2>&1 | tail -20; rc=${PIPESTATUS[0]}
+    fi
+    if [[ $rc -ne 0 ]]; then
+      # 3) ancien comportement (plugin nginx complet)
+      echo "méthode : plugin nginx"
+      timeout 300 certbot --nginx --non-interactive --agree-tos --no-redirect --keep-until-expiring --expand -m "$email" "${args[@]}" 2>&1 | tail -20; rc=${PIPESTATUS[0]}
+    fi
+    [[ -f /etc/iptv-panel/proxy-main.conf ]] && "$0" proxy-main --refresh 2>/dev/null | sed 's/^/  /'
+    nginx_apply
+    if [[ $rc -ne 0 ]]; then
+      # détail Let's Encrypt (Domain / Type / Detail) + diagnostic HTTP-01 par domaine
+      [[ -f /var/log/letsencrypt/letsencrypt.log ]] && grep -E '^\s*("?(detail|Detail|Type|Domain)"?:)' /var/log/letsencrypt/letsencrypt.log 2>/dev/null | tail -6 | sed 's/^/  LE: /' || true
+      "$0" ssl-check "$@" 2>/dev/null || true
+      echo "SSL ÉCHEC pour : $* — causes fréquentes : port 80 fermé (pare-feu / hébergeur), domaine derrière Cloudflare avec « Always use HTTPS » (préférez le jeton API Cloudflare dans Paramètres → Réseau), DNS pas encore propagé."
+      exit 1
+    fi
+    echo "SSL OK pour : $*"
+    [[ -n "$ko_lines" ]] && echo "SSL IGNORÉ (à retenter) : $(grep -o 'CHECK KO [^ ]*' <<<"$ko_lines" | awk '{print $3}' | tr '\n' ' ')"
+    ;;
+  force-https)
+    # 301 http -> https pour les domaines listés ("a.com,b.com" ou "-" pour aucun) : map en conf.d + test dans le bloc :80
+    [[ -f "$SITE" ]] || { echo "config nginx introuvable"; exit 1; }
+    list="${1:-}"
+    {
+      echo "# généré par iptv-panel-helper force-https"
+      echo 'map $host $iptv_force_https { default 0;'
+      if [[ "$list" != "-" && -n "$list" ]]; then for d in ${list//,/ }; do valid_domain "$d" && echo "  $d 1;"; done; fi
+      echo '}'
+      # jamais de redirection sur le défi Let's Encrypt (sinon la première demande de certificat d'un domaine « HTTPS forcé » échoue)
+      echo 'map $request_uri $iptv_acme_uri { default 0; ~^/\.well-known/acme-challenge/ 1; }'
+      echo 'map "$scheme$iptv_force_https$iptv_acme_uri" $iptv_do_https { default 0; "http10" 1; }'
+    } > /etc/nginx/conf.d/iptv-panel-force-https.conf
+    # ancienne version : test sur $iptv_force_https directement → remplacé par $iptv_do_https (défi ACME exclu)
+    sed -i 's/if (\$iptv_force_https) { return 301/if ($iptv_do_https) { return 301/' "$SITE" /etc/nginx/sites-available/iptv-panel-proxy 2>/dev/null || true
+    if ! grep -q 'iptv_do_https' "$SITE"; then
+      # insère le test juste après le listen 80 (le bloc 443 de certbot n'est pas concerné)
+      sed -i -E '0,/^(\s*)listen 80 default_server;/s//\1listen 80 default_server;\n\1if ($iptv_do_https) { return 301 https:\/\/$host$request_uri; } # force-https/' "$SITE"
+    fi
+    nginx_apply && echo "force-https : ${list}"
+    ;;
+  ssl-renew)
+    certbot renew --quiet 2>&1 | tail -5 || true
+    [[ -f /etc/iptv-panel/proxy-main.conf ]] && "$0" proxy-main --refresh >/dev/null 2>&1
+    nginx_apply; echo "renew OK"
+    ;;
+  proxy-main)
+    # (edge) relais des domaines listés vers le main : espace client, API Xtream (player_api.php, get.php…), panel.
+    # Fichier séparé du site principal, ENTIÈREMENT généré ici (bloc :80 + bloc :443 si un certificat couvre ces noms) : on ne laisse
+    # pas certbot y installer ses blocs — sinon le bloc 443 pouvait atterrir dans le site principal (→ Node local : « Route GET:/ not found »).
+    # "proxy-main --refresh" régénère le fichier à partir des derniers paramètres (après une demande de certificat).
+    f=/etc/nginx/sites-available/iptv-panel-proxy; cfg=/etc/iptv-panel/proxy-main.conf; mkdir -p /etc/iptv-panel
+    if [[ "${1:-}" == "--refresh" ]]; then [[ -f "$cfg" ]] || { echo "proxy-main : rien à régénérer"; exit 0; }; . "$cfg"; main="$PROXY_MAIN"; list="$PROXY_NAMES"; else main="${1:-}"; list="${2:-}"; fi
+    if [[ "$list" == "-" || -z "$list" ]]; then rm -f "$f" /etc/nginx/sites-enabled/iptv-panel-proxy "$cfg"; nginx_apply; echo "proxy-main : désactivé"; exit 0; fi
+    [[ "$main" =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "hôte main invalide"; exit 2; }
+    names=""; for d in ${list//,/ }; do valid_domain "$d" && names="$names $d"; done
+    [[ -n "$names" ]] || { echo "aucun domaine valide"; exit 2; }
+    printf 'PROXY_MAIN=%q\nPROXY_NAMES=%q\n' "$main" "${names# }" >"$cfg"
+    "$0" acme-setup >/dev/null 2>&1 || true
+    [[ -f /etc/nginx/conf.d/iptv-panel-force-https.conf ]] || "$0" force-https - >/dev/null 2>&1 || true
+    # certificat couvrant ces noms (lignée certbot dont le SAN contient le premier domaine ; sinon n'importe lequel des noms)
+    cert=""; for n in $names; do for d in /etc/letsencrypt/live/*/; do [[ -f "$d/cert.pem" ]] || continue; if openssl x509 -in "$d/cert.pem" -noout -ext subjectAltName 2>/dev/null | grep -qE "DNS:${n//./\\.}(,|$| )"; then cert="${d%/}"; break 2; fi; done; done
+    proxy_block=$(cat <<EOF2
+    client_max_body_size 1g;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/iptv-acme; default_type text/plain; }
+    location / {
+        proxy_pass http://${main};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$http_upgrade;
+        proxy_read_timeout 3600s;
+        proxy_buffering off;
+    }
+EOF2
+)
+    {
+      echo "# Généré par iptv-panel-helper proxy-main : ces domaines pointent sur cet edge et sont relayés vers le main ${main}"
+      echo "server {"; echo "    listen 80;"; echo "    server_name${names};"
+      echo '    if ($iptv_do_https) { return 301 https://$host$request_uri; } # force-https'
+      echo "$proxy_block"; echo "}"
+      if [[ -n "$cert" ]]; then
+        echo "server {"; echo "    listen 443 ssl;"; echo "    http2 on;"; echo "    server_name${names};"
+        echo "    ssl_certificate ${cert}/fullchain.pem;"; echo "    ssl_certificate_key ${cert}/privkey.pem;"
+        [[ -f /etc/letsencrypt/options-ssl-nginx.conf ]] && echo "    include /etc/letsencrypt/options-ssl-nginx.conf;"
+        [[ -f /etc/letsencrypt/ssl-dhparams.pem ]] && echo "    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;"
+        echo "$proxy_block"; echo "}"
+      fi
+    } >"$f"
+    # « http2 on » n'existe qu'à partir de nginx 1.25 : repli sur « listen 443 ssl http2 » sinon
+    if ! nginx -t >/dev/null 2>&1; then sed -i -e '/^    http2 on;$/d' -e 's/^    listen 443 ssl;$/    listen 443 ssl http2;/' "$f"; fi
+    # toujours invalide ? on retire le bloc 443 plutôt que de laisser nginx sur une config non rechargée, et on dit pourquoi
+    if ! nginx -t >/dev/null 2>&1; then echo "proxy-main : bloc 443 refusé par nginx — $(nginx -t 2>&1 | grep -m1 emerg)"; python3 - "$f" <<'PY'
+import sys,re; p=sys.argv[1]; s=open(p).read(); i=s.find('\nserver {\n    listen 443'); open(p,'w').write(s[:i]+'\n' if i>0 else s)
+PY
+    fi
+    strip_names "$SITE" $names
+    ln -sf "$f" /etc/nginx/sites-enabled/iptv-panel-proxy
+    nginx_apply && echo "proxy-main : ${names# } → ${main}${cert:+ (HTTPS : $(basename "$cert"))}"
+    ;;
+  trusted-proxies)
+    # (main) visiteurs arrivant via un edge « proxy » : on lit leur IP dans X-Forwarded-For, uniquement si la requête vient d'un edge connu
+    list="${1:-}"; snip=/etc/nginx/snippets/iptv-trusted-proxies.conf; mkdir -p /etc/nginx/snippets
+    if [[ "$list" == "-" || -z "$list" ]]; then echo "# aucun edge proxy (iptv-panel-helper trusted-proxies)" >"$snip"
+    else { echo "# IP réelle des visiteurs passés par un edge proxy (généré par iptv-panel-helper)"; for ip in ${list//,/ }; do [[ "$ip" =~ ^[0-9a-fA-F.:]+$ ]] && echo "set_real_ip_from ${ip};"; done; echo "real_ip_header X-Forwarded-For;"; echo "real_ip_recursive on;"; } >"$snip"; fi
+    if [[ -f "$SITE" ]] && ! grep -q 'iptv-trusted-proxies.conf' "$SITE"; then
+      sed -i -E '0,/^(\s*)listen 80 default_server;/s//\1listen 80 default_server;\n\1include \/etc\/nginx\/snippets\/iptv-trusted-proxies.conf; # trusted-proxies/' "$SITE"
+    fi
+    nginx_apply && echo "trusted-proxies : ${list}"
+    ;;
+  cloudflare)
+    if [[ "${1:-}" == "on" ]]; then
+      {
+        echo "# IP réelle des visiteurs derrière Cloudflare (généré par iptv-panel-helper)"
+        for ip in $(curl -fsS --max-time 10 https://www.cloudflare.com/ips-v4) $(curl -fsS --max-time 10 https://www.cloudflare.com/ips-v6); do echo "set_real_ip_from $ip;"; done
+        echo "real_ip_header CF-Connecting-IP;"
+        echo "real_ip_recursive on;"
+      } > "$CF_CONF"
+      grep -q set_real_ip_from "$CF_CONF" || { rm -f "$CF_CONF"; echo "impossible de récupérer les plages IP Cloudflare"; exit 3; }
+      echo "cloudflare real_ip activé ($(grep -c set_real_ip_from "$CF_CONF") plages)"
+    else
+      rm -f "$CF_CONF"; echo "cloudflare real_ip désactivé"
+    fi
+    nginx_apply
+    ;;
+  allow-edge|revoke-edge)
+    ip="${1:-}"; [[ "$ip" =~ ^[0-9a-fA-F.:]+$ ]] || { echo "ip invalide"; exit 2; }
+    ENV=/opt/iptv-panel/backend/.env
+    PGDIR=$(ls -d /etc/postgresql/*/main 2>/dev/null | sort -V | tail -1)
+    if [[ "$cmd" == "allow-edge" ]]; then
+      # --- PostgreSQL : écoute réseau + accès de l'edge à la base iptv ---
+      if [[ -n "$PGDIR" ]]; then
+        grep -qE "^listen_addresses\s*=\s*'\*'" "$PGDIR/postgresql.conf" || { sed -i -E "s/^#?listen_addresses\s*=.*/listen_addresses = '*'/" "$PGDIR/postgresql.conf"; grep -q "^listen_addresses" "$PGDIR/postgresql.conf" || echo "listen_addresses = '*'" >> "$PGDIR/postgresql.conf"; systemctl restart postgresql; }
+        grep -qF "host    iptv    iptv    ${ip}/32" "$PGDIR/pg_hba.conf" || echo "host    iptv    iptv    ${ip}/32    scram-sha-256   # edge (iptv-panel-helper)" >> "$PGDIR/pg_hba.conf"
+        systemctl reload postgresql 2>/dev/null || systemctl restart postgresql
+        grep -qF "host    iptv    iptv    ${ip}/32" "$PGDIR/pg_hba.conf" && echo "PG_HBA OK ${ip}" || echo "WARN pg_hba.conf non modifié ($PGDIR)"
+      else
+        echo "WARN PostgreSQL introuvable dans /etc/postgresql (base distante ? ajoutez l'entrée pg_hba pour ${ip} manuellement)"
+      fi
+      # --- Redis : écoute réseau protégée par mot de passe (généré si absent, propagé au .env du panel) ---
+      RCONF=/etc/redis/redis.conf
+      pass=$(grep -E '^REDIS_URL=' "$ENV" | sed -nE 's#^REDIS_URL=redis://:([^@]+)@.*#\1#p')
+      if [[ -z "$pass" ]]; then
+        echo "WARN redis sans mot de passe : lancez 'install.sh --update' sur le main (il génère le mot de passe et ouvre Redis), puis relancez l'installation de l'edge"
+      else
+        before=$(md5sum "$RCONF" | cut -c1-32)
+        sed -i -E "s/^#?\s*requirepass .*/requirepass ${pass}/" "$RCONF"; grep -q "^requirepass " "$RCONF" || echo "requirepass ${pass}" >> "$RCONF"
+        if ! grep -qE "^bind 0\.0\.0\.0" "$RCONF"; then sed -i -E "s/^bind .*/bind 0.0.0.0 ::/" "$RCONF"; grep -q "^bind " "$RCONF" || echo "bind 0.0.0.0 ::" >> "$RCONF"; sed -i -E "s/^protected-mode .*/protected-mode yes/" "$RCONF"; fi
+        # redémarrage seulement si la configuration a changé (mot de passe ou bind) — sinon l'ancien mot de passe restait actif (WRONGPASS côté edge)
+        [[ "$(md5sum "$RCONF" | cut -c1-32)" != "$before" ]] && systemctl restart redis-server
+        if redis-cli -a "$pass" --no-auth-warning ping 2>/dev/null | grep -q PONG; then echo "REDIS OK (mot de passe vérifié)"; else echo "WARN Redis refuse le mot de passe du .env : systemctl restart redis-server puis relancez"; fi
+      fi
+      # --- pare-feu ---
+      if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then ufw allow from "$ip" to any port 5432 proto tcp >/dev/null; ufw allow from "$ip" to any port 6379 proto tcp >/dev/null; fi
+      echo "EDGE OK ${ip} redis_pass=${pass}"
+    else
+      [[ -n "$PGDIR" ]] && sed -i "\#host    iptv    iptv    ${ip}/32#d" "$PGDIR/pg_hba.conf" && systemctl reload postgresql
+      if command -v ufw >/dev/null 2>&1; then ufw delete allow from "$ip" to any port 5432 proto tcp >/dev/null 2>&1; ufw delete allow from "$ip" to any port 6379 proto tcp >/dev/null 2>&1; fi
+      echo "EDGE REVOKED ${ip}"
+    fi
+    ;;
+  ssl-info)
+    d="${1:-}"; valid_domain "$d" || { echo "domaine invalide"; exit 2; }
+    cert=$(ls -d /etc/letsencrypt/live/*/ 2>/dev/null | while read -r dir; do if openssl x509 -in "$dir/cert.pem" -noout -text 2>/dev/null | grep -q "DNS:$d"; then echo "$dir/cert.pem"; break; fi; done)
+    [[ -z "$cert" && -f "/etc/letsencrypt/live/$d/cert.pem" ]] && cert="/etc/letsencrypt/live/$d/cert.pem"
+    [[ -n "$cert" ]] || { echo "aucun certificat pour $d" >&2; exit 3; }
+    echo "expires=$(date -d "$(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)" '+%Y-%m-%d %H:%M:%S')"
+    echo "serial=$(openssl x509 -in "$cert" -noout -serial | cut -d= -f2)"
+    echo "subject=$(openssl x509 -in "$cert" -noout -subject | sed 's/^subject=//')"
+    echo "issuer=$(openssl x509 -in "$cert" -noout -issuer | sed 's/^issuer=//')"
+    echo "sans=$(openssl x509 -in "$cert" -noout -text | grep -o 'DNS:[^,]*' | sed 's/DNS://' | tr '\n' ' ')"
+    ;;
+  self-update)
+    # Edge : récupère le paquet courant du main (MAIN_URL + AGENT_TOKEN du .env), remplace le code, npm install, redémarre.
+    # Lancé en arrière-plan par le service à la demande du main ; journal : /var/log/iptv-panel-update.log
+    APP=/opt/iptv-panel; ENVF="$APP/backend/.env"; LOG=/var/log/iptv-panel-update.log
+    [[ -f "$ENVF" ]] || { echo ".env introuvable"; exit 1; }
+    MAIN=$(grep -E '^MAIN_URL=' "$ENVF" | cut -d= -f2- | tr -d '"'); TOKEN=$(grep -E '^AGENT_TOKEN=' "$ENVF" | cut -d= -f2- | tr -d '"')
+    MAIN2=$(grep -E '^MAIN_PUBLIC_URL=' "$ENVF" | cut -d= -f2- | tr -d '"')
+    # adresse directe du main = hôte de PostgreSQL (port 80 nginx) : essayée en premier si MAIN_URL est un domaine public
+    DBH=$(grep -E '^DATABASE_URL=' "$ENVF" | sed -E 's#.*@([^:/]+).*#\1#'); [[ -n "$DBH" && ! "$DBH" =~ ^(127\.|localhost$) ]] && MAIN3="http://$DBH" || MAIN3=""
+    [[ -n "$MAIN" && -n "$TOKEN" ]] || { echo "MAIN_URL / AGENT_TOKEN absents du .env (pas un edge ?)"; exit 1; }
+    {
+      echo "==== $(date -Is) mise à jour automatique depuis $MAIN"
+      TMP=$(mktemp -d)
+      OK=0; for U in "$MAIN" "$MAIN3" "$MAIN2"; do [[ -n "$U" ]] || continue; if curl -fsSL --max-time 300 -H "Authorization: Bearer $TOKEN" "$U/api/agent/package.tgz" -o "$TMP/pkg.tgz"; then echo "paquet téléchargé depuis $U"; OK=1; break; else echo "échec depuis $U"; fi; done
+      if [[ $OK != 1 ]]; then echo "téléchargement impossible (MAIN_URL=$MAIN, direct=$MAIN3, public=$MAIN2)"; rm -rf "$TMP"; exit 1; fi
+      tar xzf "$TMP/pkg.tgz" -C "$TMP" && rm -f "$TMP/pkg.tgz"
+      rsync -a --delete --exclude node_modules --exclude .env --exclude .env.edge "$TMP/backend/" "$APP/backend/"
+      [[ -d "$TMP/frontend/dist" ]] && { mkdir -p "$APP/frontend"; rsync -a --delete "$TMP/frontend/dist/" "$APP/frontend/dist/"; }
+      cp -f "$TMP/install.sh" "$APP/install.sh" 2>/dev/null || true
+      [[ -x /usr/local/bin/yt-dlp ]] || "$0" ytdlp-update >/dev/null 2>&1 || true # sources plateformes (2.9.35)
+      [[ -d "$TMP/deploy" ]] && { rsync -a "$TMP/deploy/" "$APP/deploy/"; install -m 0755 "$TMP/deploy/iptv-panel-helper" /usr/local/sbin/iptv-panel-helper.new && mv -f /usr/local/sbin/iptv-panel-helper.new /usr/local/sbin/iptv-panel-helper; }
+      rm -rf "$TMP"; chown -R iptv:iptv "$APP"
+      FREE=$(df -m "$APP" | awk 'NR==2 {print $4}'); if [[ "$FREE" -lt 1024 ]]; then echo "disque faible (${FREE} Mo) : nettoyage"; /usr/local/sbin/iptv-panel-helper disk-clean; fi
+      SIG=$( { node -e 'const p=require(process.argv[1]);console.log(JSON.stringify([p.dependencies,p.optionalDependencies]))' "$APP/backend/package.json" 2>/dev/null; cat "$APP/backend/package-lock.json" 2>/dev/null | grep -v '"version": "1\.' ; } | sha256sum | cut -c1-16)
+      if [[ -d "$APP/backend/node_modules" && "$(cat "$APP/backend/.deps_sig" 2>/dev/null)" == "$SIG" ]]; then echo "dépendances inchangées"; else
+        (cd "$APP/backend" && sudo -u iptv npm install --omit=dev --no-audit --no-fund --loglevel=error) || { echo "npm install a échoué"; exit 1; }
+        echo "$SIG" >"$APP/backend/.deps_sig"; chown iptv:iptv "$APP/backend/.deps_sig"; fi
+      systemctl restart iptv-panel
+      for i in $(seq 1 45); do curl -fsS --max-time 3 http://127.0.0.1:3000/health >/dev/null 2>&1 && break; sleep 1; done
+      curl -fsS http://127.0.0.1:3000/health && echo " -> OK" || { echo "service KO après mise à jour :"; journalctl -u iptv-panel -n 30 --no-pager; exit 1; }
+    } >>"$LOG" 2>&1
+    echo "self-update OK (journal : $LOG)"
+    ;;
+  hls-tmpfs)
+    # taille du tmpfs des segments HLS : "hls-tmpfs <Mo>" — remonte à chaud (les flux continuent), met à jour /etc/fstab
+    MB="${1:-}"; HLS=/var/lib/iptv-panel/hls
+    [[ "$MB" =~ ^[0-9]+$ ]] && (( MB >= 256 && MB <= 65536 )) || { echo "taille invalide (256..65536 Mo)"; exit 1; }
+    TOTAL=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+    (( MB < TOTAL * 3 / 4 )) || { echo "trop grand : ${MB} Mo pour ${TOTAL} Mo de RAM (max 75 %)"; exit 1; }
+    mkdir -p "$HLS"
+    # marqueur "panel-custom" : l'installateur ne réalignera plus cette taille sur la règle automatique
+    if grep -q "[[:space:]]$HLS[[:space:]]" /etc/fstab; then sed -i -E "s#^(tmpfs[[:space:]]+$HLS[[:space:]]+tmpfs[[:space:]]+)[^ ]*( .*)?\$#\1defaults,size=${MB}m,uid=iptv,gid=iptv,mode=0750 0 0 \# panel-custom#" /etc/fstab
+    else echo "tmpfs $HLS tmpfs defaults,size=${MB}m,uid=iptv,gid=iptv,mode=0750 0 0 # panel-custom" >>/etc/fstab; fi
+    if mountpoint -q "$HLS"; then mount -o "remount,size=${MB}m" "$HLS" || { echo "remount impossible"; exit 1; }
+    else mount "$HLS" || { echo "montage impossible (vérifiez /etc/fstab)"; exit 1; }; chown iptv:iptv "$HLS"; fi
+    echo "tmpfs HLS : $(df -m "$HLS" | awk 'NR==2 {print $2" Mo (utilisé "$3" Mo)"}')"
+    ;;
+  disk-clean)
+    # libère l'espace : fichiers HLS cachés sous le tmpfs, caches npm/apt, journaux
+    HLS=/var/lib/iptv-panel/hls; before=$(df -m / | awk 'NR==2 {print $4}')
+    if mountpoint -q "$HLS"; then b=$(mktemp -d); if mount --bind / "$b" 2>/dev/null; then h="$b$HLS"; [[ -d "$h" ]] && { sz=$(du -sm "$h" 2>/dev/null | cut -f1); rm -rf "${h:?}"/* 2>/dev/null; echo "HLS caché sous le tmpfs : ${sz:-0} Mo supprimés"; }; umount "$b" 2>/dev/null; fi; rmdir "$b" 2>/dev/null; fi
+    rm -rf /opt/iptv-panel/.npm/_cacache /root/.npm/_cacache 2>/dev/null; apt-get clean >/dev/null 2>&1; journalctl --vacuum-size=200M >/dev/null 2>&1
+    after=$(df -m / | awk 'NR==2 {print $4}'); echo "disque / : ${after} Mo libres (+$(( after - before )) Mo)"
+    df -h / | tail -1
+    ;;
+  geoip-update)
+    # bases GeoIP intégrées (DB-IP Lite via npm) : mise à jour à la dernière version publiée
+    # un seul npm à la fois (verrou), priorité basse : ne doit jamais gêner le panel ni les flux
+    exec 9>/var/lib/iptv-panel/.geoip-update.lock; flock -n 9 || { echo "mise à jour GeoIP déjà en cours"; exit 3; }
+    cd /opt/iptv-panel/backend && nice -n 15 ionice -c3 sudo -u iptv npm update --no-audit --no-fund --loglevel=error @ip-location-db/dbip-country-mmdb @ip-location-db/dbip-asn-mmdb 2>&1 | tail -3
+    v=$(node -e "console.log(require('/opt/iptv-panel/backend/node_modules/@ip-location-db/dbip-country-mmdb/package.json').version)" 2>/dev/null); echo "GeoIP DB-IP Lite : version ${v:-?}"
+    ;;
+  archive-mount)
+    # Replay sur un SFTP distant : monte le dossier distant sur /mnt/iptv-archive via sshfs, dans un service systemd.
+    # Authentification par CLÉ SSH uniquement (clé et empreinte du serveur distant préparées par le panel, validées ici) :
+    # une seule connexion persistante, jamais de mot de passe, redémarrages espacés (archive-backoff) → pas de bannissement fail2ban.
+    set +e
+    CONF=/var/lib/iptv-panel/.archive-sftp.conf; MP=/mnt/iptv-archive; UNIT=/etc/systemd/system/iptv-archive-sftp.service
+    KEY=/etc/iptv-panel/archive-sftp.key; KH=/etc/iptv-panel/archive-sftp.known_hosts
+    [[ -f "$CONF" ]] || { echo "configuration SFTP absente"; exit 1; }
+    get() { grep -m1 "^$1=" "$CONF" | cut -d= -f2-; }
+    H=$(get HOST); P=$(get PORT); U=$(get USER); R=$(get REMOTE); KB=$(get KEY_B64); HB=$(get KH_B64)
+    [[ "$H" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "hôte SFTP invalide"; exit 1; }
+    [[ "$P" =~ ^[0-9]{1,5}$ ]] || { echo "port SFTP invalide"; exit 1; }
+    [[ "$U" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "utilisateur SFTP invalide"; exit 1; }
+    [[ "$R" =~ ^/[A-Za-z0-9._/-]*$ && "$R" != *..* ]] || { echo "dossier distant invalide"; exit 1; }
+    [[ "$KB" =~ ^[A-Za-z0-9+/=]+$ && "$HB" =~ ^[A-Za-z0-9+/=]+$ ]] || { echo "clé SSH ou empreinte du serveur distant manquante"; exit 1; }
+    if ! command -v sshfs >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sshfs >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sshfs >/dev/null 2>&1; }; fi
+    command -v sshfs >/dev/null 2>&1 || { echo "sshfs introuvable (apt-get install sshfs a échoué)"; exit 1; }
+    mkdir -p /etc/iptv-panel "$MP"
+    ( umask 077; printf '%s' "$KB" | base64 -d >"$KEY"; printf '%s' "$HB" | base64 -d >"$KH" ); chmod 600 "$KEY"; chmod 644 "$KH"; rm -f /etc/iptv-panel/archive-sftp.pass
+    grep -q "BEGIN OPENSSH PRIVATE KEY" "$KEY" || { echo "clé SSH invalide"; exit 1; }
+    IU=$(id -u iptv 2>/dev/null || echo 0); IG=$(id -g iptv 2>/dev/null || echo 0)
+    UMNT="fusermount -uz $MP 2>/dev/null || fusermount3 -uz $MP 2>/dev/null || umount -l $MP 2>/dev/null; true"
+    cat >"$UNIT" <<UNITEOF
+[Unit]
+Description=Replay du panel sur SFTP ($U@$H:$R)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+TimeoutStartSec=1200
+ExecStartPre=-/usr/local/sbin/iptv-panel-helper archive-backoff
+ExecStartPre=/bin/sh -c '$UMNT'
+ExecStart=/usr/bin/sshfs -f -p $P $U@$H:$R $MP -o allow_other,uid=$IU,gid=$IG,umask=022,ServerAliveInterval=15,ServerAliveCountMax=3,ConnectTimeout=20,IdentityFile=$KEY,IdentitiesOnly=yes,PreferredAuthentications=publickey,PasswordAuthentication=no,KbdInteractiveAuthentication=no,BatchMode=yes,StrictHostKeyChecking=yes,UserKnownHostsFile=$KH,Compression=no
+ExecStopPost=/bin/sh -c '$UMNT'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    rm -f /var/lib/iptv-panel/.archive-sftp.fails
+    systemctl daemon-reload; systemctl enable iptv-archive-sftp >/dev/null 2>&1; systemctl restart iptv-archive-sftp
+    for i in $(seq 1 30); do mountpoint -q "$MP" && break; sleep 1; done
+    if ! mountpoint -q "$MP"; then echo "montage SFTP impossible : $(journalctl -u iptv-archive-sftp -n 6 --no-pager -o cat 2>/dev/null | grep -v '^$' | tail -3 | tr '\n' ' ')"; systemctl disable --now iptv-archive-sftp >/dev/null 2>&1; rm -f "$UNIT"; systemctl daemon-reload; exit 1; fi
+    if ! sudo -u iptv sh -c "touch '$MP/.iptv-write-test' && rm -f '$MP/.iptv-write-test'" 2>/dev/null; then echo "SFTP monté mais écriture refusée dans $R (droits du compte $U)"; exit 1; fi
+    echo "SFTP OK : $(df -h "$MP" 2>/dev/null | awk 'NR==2 {print $4" libres sur "$2}')"
+    ;;
+  archive-backoff)
+    # appelé par le service de montage avant chaque (re)démarrage : délais croissants pour ne jamais marteler le serveur distant
+    # (0, 30 s, 2 min, 5 min, 10 min, puis 15 min) — au plus 4 tentatives par tranche de 10 minutes. Remis à zéro par le panel quand le montage tient.
+    set +e # ne doit JAMAIS échouer : un code de sortie non nul ici empêche le service de montage de démarrer (2.9.49 : fichier compteur absent → échec)
+    F=/var/lib/iptv-panel/.archive-sftp.fails; n=0; [[ -f "$F" ]] && n=$(cat "$F" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    echo $(( n + 1 )) >"$F"; chown iptv:iptv "$F" 2>/dev/null || true
+    case "$n" in 0) d=0 ;; 1) d=30 ;; 2) d=120 ;; 3) d=300 ;; 4) d=600 ;; *) d=900 ;; esac
+    [[ "$d" -gt 0 ]] && { echo "nouvelle tentative de montage dans ${d} s (essai n° $(( n + 1 )))"; sleep "$d"; }
+    exit 0
+    ;;
+  archive-dir)
+    # dossier local des replays : création + propriété iptv (dossier seul, jamais récursif)
+    set +e
+    DIR="${1:-}"
+    [[ "$DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$DIR" != *..* ]] || { echo "chemin invalide"; exit 1; }
+    case "$DIR/" in /etc/*|/usr/*|/bin/*|/sbin/*|/boot/*|/proc/*|/sys/*|/dev/*|/lib/*|/lib64/*|/run/*|/root/*) echo "dossier système refusé"; exit 1 ;; esac
+    mkdir -p "$DIR" || { echo "création impossible"; exit 1; }
+    chown iptv:iptv "$DIR"; chmod 755 "$DIR"
+    p=$(dirname "$DIR"); while [[ "$p" != "/" ]]; do chmod o+x "$p" 2>/dev/null; p=$(dirname "$p"); done
+    echo "dossier prêt : $DIR ($(df -h "$DIR" | awk 'NR==2 {print $4" libres"}'))"
+    ;;
+  archive-umount)
+    set +e
+    MP=/mnt/iptv-archive
+    systemctl disable --now iptv-archive-sftp >/dev/null 2>&1
+    rm -f /etc/systemd/system/iptv-archive-sftp.service /etc/iptv-panel/archive-sftp.pass /etc/iptv-panel/archive-sftp.key /etc/iptv-panel/archive-sftp.known_hosts /var/lib/iptv-panel/.archive-sftp.fails; systemctl daemon-reload
+    fusermount -uz "$MP" 2>/dev/null || fusermount3 -uz "$MP" 2>/dev/null || umount -l "$MP" 2>/dev/null
+    echo "SFTP démonté"
+    ;;
+  archive-status)
+    MP=/mnt/iptv-archive
+    if mountpoint -q "$MP"; then echo "monté : $(df -h "$MP" | awk 'NR==2 {print $4" libres sur "$2}')"; else echo "non monté"; fi
+    ;;
+  nginx-reload) nginx_apply; echo "reload OK" ;;
+  status)
+    echo "server_name: $(grep -m1 -E '^\s*server_name' "$SITE" 2>/dev/null | sed 's/^\s*//')"
+    echo "cloudflare: $([[ -f $CF_CONF ]] && echo on || echo off)"
+    if command -v certbot >/dev/null 2>&1; then certbot certificates 2>/dev/null | grep -E 'Certificate Name|Domains|Expiry' | sed 's/^\s*//'; else echo "certbot: non installé"; fi
+    ;;
+  *) echo "usage: iptv-panel-helper domains|ports|ssl|force-https|self-update|hls-tmpfs|disk-clean|geoip-update|ssl-info|ssl-renew|cloudflare|allow-edge|revoke-edge|nginx-reload|status"; exit 1 ;;
+esac

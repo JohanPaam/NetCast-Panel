@@ -1,0 +1,29 @@
+[Unit]
+Description=IPTV Panel (API, Xtream API, streaming engine)
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=iptv
+Group=iptv
+WorkingDirectory=/opt/iptv-panel/backend
+EnvironmentFile=/opt/iptv-panel/backend/.env
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+KillMode=process
+TimeoutStopSec=8
+# STOP_STREAMS=true pour couper aussi les flux FFmpeg à l'arrêt (par défaut ils survivent aux redémarrages/mises à jour)
+LimitNOFILE=1048576
+# socket Unix pour nginx : /run/iptv-panel/api.sock (créé par systemd, propriété iptv)
+RuntimeDirectory=iptv-panel
+RuntimeDirectoryMode=0755
+# Sécurité
+PrivateTmp=true
+# FFmpeg peut être gourmand : pas de limite CPU, mais priorité neutre
+Nice=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Espace client : sombre par défaut (bleu nuit), clair via html[data-theme='light']. Valeurs RGB sans virgules (Tailwind <alpha-value>). */
+:root {
+  color-scheme: dark;
+  --c-bg: 11 15 30; --c-bg2: 19 24 45; --c-bg3: 27 33 60; --c-bg4: 37 45 78; --c-line: 44 53 88;
+  --c-accent: 99 102 241; --c-accent-hover: 79 82 224;
+  --t-strong: 248 250 252; --t-base: 226 232 240; --t-soft: 148 163 184; --t-muted: 100 116 139;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --c-bg: 244 245 250; --c-bg2: 255 255 255; --c-bg3: 242 244 250; --c-bg4: 229 232 242; --c-line: 225 228 238;
+  --c-accent: 91 95 235; --c-accent-hover: 70 74 214;
+  --t-strong: 15 23 42; --t-base: 30 41 59; --t-soft: 71 85 105; --t-muted: 100 116 139;
+}
+
+/* Lecteur web : thème sombre forcé quel que soit le thème choisi pour l'espace client */
+.watch-root, :root[data-theme='light'] .watch-root {
+  color-scheme: dark;
+  --c-bg: 11 15 30; --c-bg2: 19 24 45; --c-bg3: 27 33 60; --c-bg4: 37 45 78; --c-line: 44 53 88;
+  --c-accent: 99 102 241; --c-accent-hover: 79 82 224;
+  --t-strong: 248 250 252; --t-base: 226 232 240; --t-soft: 148 163 184; --t-muted: 100 116 139;
+}
+html.watch-mode body { background: #0b0f1e; background-image: none; }
+html.watch-mode { scroll-padding-top: 60px; }
+.watch-root ::-webkit-scrollbar-thumb { background: rgb(44 53 88); }
+.watch-root video::-webkit-media-controls-fullscreen-button { display: none; }
+
+@layer base {
+  html { -webkit-tap-highlight-color: transparent; }
+  body { @apply bg-bg text-ink antialiased min-h-screen; background-image: radial-gradient(ellipse 80% 50% at 50% -10%, rgb(var(--c-accent) / 0.16), transparent 60%); background-attachment: fixed; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { @apply bg-bg-4 rounded; }
+  input, select, textarea { color-scheme: inherit; }
+  :focus-visible { @apply outline-none ring-2 ring-accent/70 ring-offset-2 ring-offset-bg rounded-md; }
+}
+
+@layer components {
+  .card { @apply bg-bg-2 border border-line rounded-2xl min-w-0 max-w-full; box-shadow: 0 8px 30px -18px rgb(0 0 0 / .45); }
+  .btn { @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap select-none; }
+  .btn-primary { @apply btn bg-accent hover:bg-accent-hover text-white shadow-[0_6px_18px_-6px_rgb(var(--c-accent)/.7)]; }
+  .btn-secondary { @apply btn bg-bg-3 hover:bg-bg-4 text-ink border border-line; }
+  .btn-danger { @apply btn bg-red-500/85 hover:bg-red-500 text-white; }
+  .btn-ghost { @apply btn hover:bg-bg-3 text-ink-soft hover:text-ink-strong; }
+  .btn-icon { @apply p-2 rounded-lg hover:bg-bg-4 text-ink-soft hover:text-ink-strong transition-colors; }
+  .input { @apply w-full bg-bg-3 border border-line rounded-xl px-3 py-2.5 text-sm text-ink-strong placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-accent/60 focus:border-accent disabled:opacity-70 read-only:opacity-80; }
+  .label { @apply block text-sm font-semibold text-ink mb-1.5; }
+  .badge { @apply inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium whitespace-nowrap; }
+  .chip { @apply px-4 py-2 rounded-xl text-sm font-medium bg-bg-3 text-ink-soft hover:bg-bg-4 hover:text-ink-strong transition-colors whitespace-nowrap; }
+  .chip-active { @apply bg-accent text-white hover:bg-accent-hover hover:text-white; }
+  .section-title { @apply text-xl font-bold text-ink-strong mt-8 mb-3; }
+}
+
+html, body { overflow-x: hidden; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* Mobile : iOS Safari zoome automatiquement sur un champ dont la police fait moins de 16 px, et ne revient pas en arrière
+   (l'utilisateur doit « dézoomer »). On impose 16 px sur les champs de saisie sous 640 px. */
+@media (max-width: 640px) {
+  input, select, textarea, .input { font-size: 16px !important; }
+}
