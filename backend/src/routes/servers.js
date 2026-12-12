@@ -9,7 +9,7 @@ import { encrypt, randomToken } from '../lib/crypto.js';
 import { redis } from '../lib/redis.js';
 import { config } from '../config.js';
 import { audit } from '../lib/logger.js';
-import { sshTest, sshExec, installEdge, getServer, runHelper } from '../services/serverService.js';
+import { sshTest, sshExec, installEdge, getServer, runHelper, removeServers } from '../services/serverService.js';
 import { getSetting, setSetting } from '../lib/settings.js';
 
 const FIELDS = ['name', 'type', 'host', 'http_port', 'https_port', 'ssh_host', 'ssh_port', 'ssh_user', 'ssh_password', 'ssh_private_key', 'ssh_key', 'ssh_key_passphrase', 'max_clients', 'max_bandwidth_mbps', 'weight', 'enabled', 'domains', 'private_ip', 'timeshift_only', 'proxied', 'geoip_countries', 'geoip_priority', 'geo_lb', 'network_speed_mbps', 'https_enabled', 'rtmp_port', 'http_ports', 'https_ports', 'network_interface', 'hls_tmpfs_mb', 'on_demand'];
@@ -41,6 +41,7 @@ export default async function serverRoutes(app) {
       return o;
     },
     beforeUpdate: (b) => normLimits(encSecrets(b)),
+    remove: removeServers,
   });
   const admin = app.requirePermission('servers_manage');
   const superadmin = app.requireRole('superadmin');

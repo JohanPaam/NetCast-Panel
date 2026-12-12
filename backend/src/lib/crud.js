@@ -7,6 +7,7 @@ import { cacheDelPattern } from './redis.js';
  * registerCrud(app, {
  *   table, prefix, fields (colonnes modifiables), search (colonnes texte pour ?q=),
  *   role ('admin' par défaut), orderBy, onChange (callback après écriture), listSql (SQL custom pour la liste),
+ *   remove: async (ids) => nombre de lignes supprimées — remplace le DELETE (suppression avec nettoyage en transaction)
  *   guards: { read, create, update, delete, bulk } — preHandlers par action (permissions granulaires), défaut = requireRole(role)
  * })
  */
@@ -75,7 +76,7 @@ export function registerCrud(app, opts) {
 
   app.delete('/:id', { preHandler: G.delete }, async (req, reply) => {
     if (opts.beforeDelete) await opts.beforeDelete(req.params.id, req);
-    const { rowCount } = await query(`DELETE FROM ${table} WHERE id=$1`, [req.params.id]);
+    const { rowCount } = opts.remove ? { rowCount: await opts.remove([Number(req.params.id)]) } : await query(`DELETE FROM ${table} WHERE id=$1`, [req.params.id]);
     if (!rowCount) return reply.code(404).send({ error: 'Introuvable' });
     await bump(req, 'delete', Number(req.params.id));
     return { ok: true };
@@ -85,7 +86,7 @@ export function registerCrud(app, opts) {
   app.post('/bulk', { preHandler: G.bulk }, async (req, reply) => {
     const { ids = [], action, data = {} } = req.body || {};
     if (!ids.length) return reply.code(400).send({ error: 'ids requis' });
-    if (action === 'delete') await query(`DELETE FROM ${table} WHERE id = ANY($1)`, [ids]);
+    if (action === 'delete') { if (opts.remove) await opts.remove(ids.map(Number)); else await query(`DELETE FROM ${table} WHERE id = ANY($1)`, [ids]); }
     else if (action === 'update') {
       const cols = fields.filter((f) => data[f] !== undefined);
       if (cols.length) await query(`UPDATE ${table} SET ${cols.map((c, i) => `${c}=$${i + 2}`).join(', ')} WHERE id = ANY($1)`, [ids, ...cols.map((c) => data[c])]);

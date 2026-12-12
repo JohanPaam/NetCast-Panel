@@ -1,6 +1,7 @@
 import DualOrder from '../components/DualOrder.jsx';
 import { t } from '../lib/i18n.js';
 import { useUrlParam } from '../lib/urlParam.js';
+import { streamServers } from '../lib/streamServers.js';
 import { useEffect, useState, useRef, memo, useMemo, Fragment } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Square, RotateCw, Pencil, Trash2, Plus, Eye, Upload, Search, Copy, Activity, Video, Volume2, Gauge, Film, CheckCircle2, AlertCircle, Clock, Settings2, ScrollText, Radar, ListOrdered, GripVertical, ChevronsUp, ChevronsDown, ArrowUp, ArrowDown, Eraser, ChevronDown, X, Monitor, Server, EyeOff, Users, History, Tv } from 'lucide-react';
@@ -156,18 +157,15 @@ function ServersCell({ r, servers, running, details }) {
   const btnRef = useRef();
   useEffect(() => { if (!open) return; const close = () => setOpen(null); const onScroll = (e) => { if (!e.target.closest?.('[data-servers-pop]')) close(); }; const onDoc = (e) => { if (!e.target.closest?.('[data-servers-pop]') && e.target !== btnRef.current) close(); }; window.addEventListener('scroll', onScroll, true); window.addEventListener('resize', close); document.addEventListener('mousedown', onDoc); return () => { window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', close); document.removeEventListener('mousedown', onDoc); }; }, [open]);
   const main = servers.find((x) => x.type === 'main');
-  const targets = r.server_ids?.length ? r.server_ids.map(Number) : (main ? [main.id] : []);
   const name = (id) => servers.find((x) => x.id === Number(id))?.name || `#${id}`;
   const Dot = ({ id }) => <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${running.includes(id) ? 'bg-emerald-400' : 'bg-slate-600'}`} title={running.includes(id) ? 'en cours' : t('arrêté')} />;
-  const shown = new Set();
   // chaîne « source → relais → serveur qui diffuse » : ex. main → edge-1
-  const modes = r.server_modes || {};
-  const list = targets.map((id) => { const m = Number(r.relay_map?.[String(id)] || 0); shown.add(id); if (m) shown.add(m); return { id, m, mode: modes[String(id)] }; });
+  // serveurs supprimés ou non sélectionnés : jamais affichés (sauf s'ils diffusent réellement le flux)
+  const { list, extra: relayIds } = streamServers(r, servers.map((x) => x.id), running, main?.id);
   const items = list.map(({ id, m, mode }) => (
     <span key={id} className={`inline-flex items-center gap-1 rounded px-1.5 py-px ${mode === 'on_demand' ? 'bg-sky-500/10' : mode === 'active' ? 'bg-violet-500/10' : 'bg-bg-4/60'}`} title={(m ? t('{0} diffuse aux clients, flux récupéré depuis {1} (relais interne)', name(id), name(m)) : t('{0} diffuse aux clients, flux pris directement à la source', name(id))) + (mode ? ` — ${mode === 'active' ? t('actif (permanent) sur ce serveur') : t('on-demand sur ce serveur')}` : '')}>
       {m ? <><Dot id={m} /><span>{name(m)}</span><span className="text-slate-500">→</span></> : null}<Dot id={id} /><span className="text-slate-300">{name(id)}</span>{mode && <span className={`text-[9px] uppercase ${mode === 'active' ? 'text-violet-300' : 'text-sky-300'}`}>{mode === 'active' ? 'A' : 'OD'}</span>}
     </span>));
-  const relayIds = running.filter((id) => !shown.has(id));
   const relayOnly = relayIds.map((id) => <span key={`m${id}`} className="text-slate-600" title={t('{0} fait tourner le flux uniquement pour alimenter un relais (pas de clients)', name(id))}>{name(id)} (relais)</span>);
   const all = [...items, ...relayOnly];
   if (all.length <= 2) return <>{all}</>;
@@ -265,6 +263,7 @@ const UptimeBadge = memo(function UptimeBadge({ r, details, servers }) {
   if (!r.enabled) return <StatusBadge status="disabled" />;
   if (r.status === 'running') {
     // plusieurs serveurs : l'uptime affiché est le plus long ; « +N » ouvre le détail (serveur, uptime, spectateurs)
+    if (servers?.length) details = (details || []).filter((d) => servers.some((x) => x.id === d.server_id)); // un serveur supprimé n'apparaît jamais
     const det = (details || []).filter((d) => d.started_at);
     const oldest = det.length ? Math.min(...det.map((d) => d.started_at)) : (r.started_at ? new Date(r.started_at).getTime() : 0);
     const up = oldest ? (Date.now() - oldest) / 1000 : 0;

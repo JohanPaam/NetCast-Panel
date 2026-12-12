@@ -1,6 +1,6 @@
 # NetCast — Panel IPTV
 
-Version 3.14.4 — voir `CHANGELOG.md` pour l'historique détaillé.
+Version 3.14.5 — voir `CHANGELOG.md` pour l'historique détaillé.
 
 Panel de gestion IPTV complet : streaming live (FFmpeg → HLS/MPEG-TS), VOD films & séries (TMDB), EPG XMLTV, bouquets, lines M3U / MAC (Stalker) / Enigma2, revendeurs avec crédits, architecture Main/Edge, **espace client** (suivi d'abonnement, demandes, lecteur web), domaines multiples avec SSL automatique, et **API 100 % compatible Xtream Codes** (`player_api.php`, `get.php`, `xmltv.php`, `/live`, `/movie`, `/series`) pour IPTV Smarters, TiviMate, XCIPTV, GSE, MAG…
 

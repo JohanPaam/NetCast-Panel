@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { Client as SshClient } from 'ssh2';
 import { config } from '../config.js';
-import { query, one, many } from '../db/pool.js';
+import { query, one, many, tx } from '../db/pool.js';
 import { redis } from '../lib/redis.js';
 import { decrypt } from '../lib/crypto.js';
 import { sysLog } from '../lib/logger.js';
@@ -466,3 +466,26 @@ async function notifyEdge(e, back, why, since) {
   if (getSetting('alert_edge_discord', false) && /^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\//.test(hook)) { try { await fetch(hook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ embeds: [{ title: subject, description: text, color: back ? 0x22c55e : 0xef4444 }] }), signal: AbortSignal.timeout(8000) }); } catch {} }
 }
 export function startEdgeAlerts() { setInterval(() => edgeAlertsTick().catch(() => {}), 30_000).unref(); }
+
+// ------------------------------------------------------------
+//  Suppression d'un serveur
+// ------------------------------------------------------------
+const ORPHANS_SQL = path.join(config.rootDir, 'migrations', '072_v3145_orphan_servers.sql');
+/** Retire de Redis la présence « ce serveur diffuse ce flux » (champs "id du flux:id du serveur" de streams:on et streams:info). */
+export async function dropPresence(ids) {
+  const gone = new Set(ids.map(String));
+  for (const h of ['streams:on', 'streams:info']) {
+    const fields = (await redis.hkeys(h)).filter((f) => gone.has(f.split(':')[1]));
+    if (fields.length) await redis.hdel(h, ...fields);
+  }
+}
+/** Supprime des serveurs et, dans la même transaction, leur numéro partout où il est référencé (même nettoyage que la migration 072). */
+export async function removeServers(ids) {
+  const n = await tx(async (c) => {
+    const { rowCount } = await c.query('DELETE FROM servers WHERE id = ANY($1)', [ids]);
+    if (rowCount) await c.query(fs.readFileSync(ORPHANS_SQL, 'utf8'));
+    return rowCount;
+  });
+  if (n) await dropPresence(ids).catch(() => {});
+  return n;
+}

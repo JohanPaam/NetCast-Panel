@@ -1,5 +1,27 @@
 # Historique des versions — NetCast
 
+## [3.14.5] — 2026-12-12 — Page Streams : les serveurs supprimés n'apparaissent plus
+
+### Seuls les serveurs réellement concernés sont affichés
+Sous le nom d'une chaîne et dans la fenêtre « Serveurs », la liste pouvait montrer des serveurs supprimés, affichés par leur numéro faute de nom (« #3 », « #10 »), ainsi que des relais vers ces serveurs disparus. Le numéro d'un serveur supprimé restait enregistré dans les réglages des streams.
+
+La page n'affiche plus que les serveurs qui existent encore et qui sont soit sélectionnés pour la chaîne, soit en train de la diffuser. Le compteur de la fenêtre et la pastille « +N » suivent la même règle.
+
+### La suppression d'un serveur nettoie tout ce qui le désignait
+En supprimant un serveur, son numéro est retiré au même moment :
+- des serveurs sélectionnés et des relais de chaque stream ;
+- des serveurs des films et des épisodes ;
+- du serveur forcé des lines et des revendeurs ;
+- du serveur d'enregistrement du replay des streams.
+
+### Rattrapage des réglages existants
+À la mise à jour, les numéros de serveurs déjà supprimés sont retirés de tous ces réglages. Rien d'autre n'est modifié.
+
+À savoir : un stream dont tous les serveurs sélectionnés avaient été supprimés se retrouve sans serveur imposé. Il peut alors être diffusé par n'importe quel serveur, alors qu'il n'était plus diffusable. Pour repérer ces streams : page Streams, filtre des serveurs, choix « Sans serveur imposé ». Ce filtre montre aussi les streams qui étaient déjà dans ce cas avant la mise à jour.
+
+### Mise à jour
+Main seul. Une migration s'applique automatiquement sur le main ; les edges n'ont pas besoin d'être mis à jour.
+
 ## [3.14.4] — 2026-12-11 — Page Streams : nombre de clients exact, colonne des serveurs compacte
 
 ### Le nombre de clients de la liste correspond à la fenêtre de détail
