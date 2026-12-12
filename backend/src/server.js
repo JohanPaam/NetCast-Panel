@@ -45,6 +45,8 @@ import landingRoutes, { landingHtml } from './routes/landing.js';
 import { startMonitoring } from './services/monitoring.js';
 import { CHANNEL as ADS_CHANNEL, handleAdsMessage, loadLiveAds, startAdScheduler, syncAllAds } from './services/ads.js';
 import { backupRoutes, migrationRoutes, unifiedLogRoutes } from './routes/tools.js';
+import updateRoutes from './routes/updates.js';
+import { startUpdateCheck } from './services/updater.js';
 
 import authRoutes from './routes/auth.js';
 import setupRoutes from './routes/setup.js';
@@ -258,6 +260,7 @@ if (!config.isEdge) {
     await api.register(searchRoutes, { prefix: '/search' });
     await api.register(unifiedLogRoutes, { prefix: '/logs' });
     await api.register(backupRoutes, { prefix: '/backup' });
+    await api.register(updateRoutes, { prefix: '/updates' });
     await api.register(migrationRoutes, { prefix: '/migration' });
     await api.register(statsRoutes, { prefix: '/stats' });
     await api.register(statsPages, { prefix: '/stats' });
@@ -446,7 +449,7 @@ if (ownsStreams) {
   import('./services/archiveStorage.js').then((m) => m.startArchiveStorage()).catch((e) => console.warn('archiveStorage :', e.message)); // stockage SFTP des archives (v1.1.3)
   startStatsReporter();
   if (!config.isEdge) import('./services/serverService.js').then((m) => m.realignMainAddress()).catch((e) => console.warn('realignMainAddress :', e.message)); // base restaurée depuis un autre serveur (v1.1.13)
-  if (!config.isEdge) { startReachability(); startRequestAutoClose(); startEpgScheduler(); startCron(); startVodFoldersScheduler(); startRecordings(); startActivityRollup(); startAsnLists(); startDiscordStatus(); setTimeout(() => ensureActivityIndexes(), 60_000).unref(); startBackupScheduler(); startWatchStats(); startSslRenewal(); startEdgeAutoUpdate(); startEdgeAlerts(); await ensureVapid().catch((e) => app.log.warn(`VAPID : ${e.message}`)); }
+  if (!config.isEdge) { startReachability(); startRequestAutoClose(); startEpgScheduler(); startCron(); startVodFoldersScheduler(); startRecordings(); startActivityRollup(); startAsnLists(); startDiscordStatus(); setTimeout(() => ensureActivityIndexes(), 60_000).unref(); startBackupScheduler(); startUpdateCheck(); startWatchStats(); startSslRenewal(); startEdgeAutoUpdate(); startEdgeAlerts(); await ensureVapid().catch((e) => app.log.warn(`VAPID : ${e.message}`)); }
 }
 
 // ---- Démarrage ----

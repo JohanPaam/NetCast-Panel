@@ -131,6 +131,7 @@ export default function Layout() {
             <button onClick={logout} className="topnav-btn" title={t('Déconnexion')} aria-label={t('Déconnexion')}><LogOut size={15} /></button>
           </div>}
         </header>
+        <UpdateBanner />
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 max-w-full" style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}><ErrorBoundary resetKey={loc.pathname}><Outlet /></ErrorBoundary></main>
         {PushPrompt}
       </div>
@@ -163,4 +164,15 @@ function TopbarLive({ admin, credits, compact }) {
       <span title={connected ? t('Temps réel connecté') : t('Temps réel déconnecté')}>{connected ? <Wifi size={15} className="text-emerald-400" /> : <WifiOff size={15} className="text-red-400" />}</span>
     </div>
   );
+}
+
+/** Bandeau « version disponible » (admins et superadmins). Lit le résultat de la vérification quotidienne ; fermé, il ne revient que pour la version suivante. */
+function UpdateBanner() {
+  const { hasRole } = useAuth(); const [v, setV] = useState(null);
+  useEffect(() => { if (hasRole('admin')) get('/updates/banner').then((r) => { if (r?.latest && localStorage.getItem('update_dismissed') !== r.latest) setV(r.latest); }).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!v) return null;
+  return <div className="flex items-center gap-3 px-4 sm:px-6 py-2 text-sm bg-accent/15 border-b border-line text-slate-100" role="status">
+    <span className="min-w-0 flex-1">{t('La version {0} est disponible', v)}{hasRole('superadmin') && <> — <Link to="/versions" className="underline font-medium">{t('Voir la page Versions')}</Link></>}</span>
+    <button className="btn-icon !p-1" title={t('Fermer')} aria-label={t('Fermer')} onClick={() => { localStorage.setItem('update_dismissed', v); setV(null); }}><X size={15} /></button>
+  </div>;
 }

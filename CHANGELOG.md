@@ -1,5 +1,30 @@
 # Historique des versions — NetCast
 
+## [3.15.0] — 2026-12-12 — Page « Versions » : mise à jour du panel depuis le panel
+
+### Nouvelle page Système → Versions
+Réservée au superadmin. Elle affiche la version installée, la dernière version publiée avec sa date et son texte, et la date de la dernière vérification (avec l'erreur s'il y en a eu une). Le bouton « Vérifier maintenant » interroge GitHub tout de suite ; sinon la vérification se fait seule toutes les 24 heures.
+
+Quand une version plus récente existe, un bandeau « La version X.Y.Z est disponible » s'affiche à l'ouverture du panel pour les superadmins et les admins. Une fois fermé, il ne revient pas pour cette version, seulement pour la suivante.
+
+### Bouton « Mettre à jour »
+Il apparaît quand une version plus récente est publiée. Après confirmation, le panel :
+1. fait une sauvegarde de la base (visible dans la page Sauvegardes) ; si elle échoue, rien d'autre n'est fait ;
+2. télécharge l'archive de la version sur GitHub ;
+3. vérifie l'archive : somme de contrôle publiée avec la version, contenu attendu, numéro de version demandé et plus récent que celui installé ;
+4. lance la même installation que la mise à jour manuelle.
+
+Le service redémarre quelques secondes pendant l'installation ; les flux en cours continuent. La page reste ouverte, affiche l'étape en cours et le journal, puis le résultat. Si un contrôle échoue avant l'installation, rien n'est installé et l'ancienne version reste en place. En cas d'échec, la page affiche l'erreur, les dernières lignes du journal et le nom de la sauvegarde faite à l'étape 1.
+
+À savoir :
+- une seule mise à jour à la fois ; ce bouton ne permet pas de revenir à une version plus ancienne ;
+- le bouton installe toujours la dernière version publiée ;
+- les edges se mettent ensuite à jour depuis la page Serveurs, comme avant ;
+- chaque lancement est noté dans le journal d'audit.
+
+### Mise à jour
+Main seul. Cette version s'installe encore avec la commande habituelle ; le bouton « Mettre à jour » servira à partir de la version suivante. Aucune migration.
+
 ## [3.14.5] — 2026-12-12 — Page Streams : les serveurs supprimés n'apparaissent plus
 
 ### Seuls les serveurs réellement concernés sont affichés

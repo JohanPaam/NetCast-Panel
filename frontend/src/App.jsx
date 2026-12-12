@@ -6,6 +6,7 @@ import ErrorBoundary from './components/ErrorBoundary.jsx';
 import Login from './pages/Login.jsx';
 import Setup from './pages/Setup.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import Versions from './pages/Versions.jsx';
 import Streams from './pages/Streams.jsx';
 import Categories from './pages/Categories.jsx';
 import Lines from './pages/Lines.jsx';
@@ -117,6 +118,7 @@ export default function App() {
               <Route path="processes" element={<Guard role="admin" perm="servers_manage"><Processes /></Guard>} />
               <Route path="logs" element={<Guard perm="logs_view"><Logs /></Guard>} />
               <Route path="migration" element={<Guard role="superadmin"><Migration /></Guard>} />
+              <Route path="versions" element={<Guard role="superadmin"><Versions /></Guard>} />
               <Route path="settings" element={<Guard role="superadmin"><Settings key="all" /></Guard>} />
               <Route path="transcode-profiles" element={<Guard role="superadmin"><Settings key="profiles" only="profiles" /></Guard>} />
               <Route path="backups" element={<Guard role="superadmin"><Settings key="backup" only="backup" /></Guard>} />

@@ -54,6 +54,7 @@ jobs:
           cd out
           tar -czf "$NAME.tar.gz" "$NAME"
           zip -qr "$NAME.zip" "$NAME"
+          sha256sum "$NAME.tar.gz" "$NAME.zip" > SHA256SUMS
 
       - name: Release GitHub
         env:
@@ -63,4 +64,4 @@ jobs:
           # entrée du CHANGELOG de cette version : du titre « ## [x.y.z] » jusqu'au titre suivant
           awk -v h="## [$VER]" '/^## \[/{p=(index($0,h)==1)} p' CHANGELOG.md > notes.md
           [ -s notes.md ] || { echo "Aucune entrée $VER dans CHANGELOG.md"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" "out/$NAME.tar.gz" "out/$NAME.zip" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" "out/$NAME.tar.gz" "out/$NAME.zip" out/SHA256SUMS --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

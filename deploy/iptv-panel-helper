@@ -15,6 +15,7 @@
 #    iptv-panel-helper allow-edge <ip>                    -> ouvre PostgreSQL + Redis du main à cet edge (pg_hba, listen, requirepass, ufw)
 #    iptv-panel-helper revoke-edge <ip>
 #    iptv-panel-helper archive-mount | archive-umount | archive-status | archive-dir <chemin>  -> stockage des replays : SFTP distant par clé SSH (sshfs, service iptv-archive-sftp) ou dossier local
+#    iptv-panel-helper panel-update <vX.Y.Z>             -> (main) met le panel à jour vers cette release GitHub (page Versions) ; jeton éventuel sur l'entrée standard
 #    iptv-panel-helper nginx-reload
 #    iptv-panel-helper status
 # ============================================================================
@@ -38,6 +39,31 @@ set_domains() {
   [[ -n "$names" ]] && strip_names /etc/nginx/sites-available/iptv-panel-proxy $names
   nginx_apply
   echo "server_name = ${names}"
+}
+
+# ---- Mise à jour du panel depuis sa release GitHub (page Versions, v3.15.0) ----
+# Constantes de l'édition : le dépôt et le dossier racine de l'archive ne sont jamais un argument ni un réglage.
+UPD_REPO="JohanPaam/NetCast-Panel"; UPD_ROOT="netcast-panel"
+UPD_DIR=/var/lib/iptv-panel-update   # état + journal, écrits par root, lus par le panel (dossier root : pas de lien piégé possible)
+UPD_HDR=/run/iptv-panel-update.hdr   # en-tête d'authentification GitHub (600, root) : le jeton ne passe jamais en argument
+valid_version() { [[ "$1" =~ ^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]]; }
+upd_state() { python3 -c 'import json,os,sys,time; p=sys.argv[5]; json.dump({"version":sys.argv[1],"step":sys.argv[2],"status":sys.argv[3],"error":sys.argv[4],"at":int(time.time())},open(p+".tmp","w")); os.replace(p+".tmp",p)' "$1" "$2" "$3" "$4" "$UPD_DIR/state.json" && chmod 644 "$UPD_DIR/state.json"; }
+# upd_verify <archive> <SHA256SUMS> <vX.Y.Z> <version installée> : somme, contenu et version de l'archive, avant toute extraction
+upd_verify() {
+  local a="$1" sums="$2" want="${3#v}" cur="$4" name="$UPD_ROOT.tar.gz" sum list bad got
+  sum=$(awk -v n="$name" '$2==n || $2=="*"n {print $1}' "$sums" | head -1)
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "SHA256SUMS : aucune somme pour $name"; return 1; }
+  [[ "$(sha256sum <"$a" | cut -c1-64)" == "$sum" ]] || { echo "somme SHA-256 incorrecte : archive refusée"; return 1; }
+  list=$(tar -tzf - <"$a" 2>/dev/null) || { echo "archive illisible"; return 1; }
+  bad=$(grep -vE "^$UPD_ROOT(/|\$)" <<<"$list" | head -1 || true)
+  [[ -z "$bad" ]] || { echo "archive refusée : « $bad » est hors du dossier $UPD_ROOT"; return 1; }
+  if grep -qE '(^|/)\.\.(/|$)' <<<"$list"; then echo "archive refusée : chemin avec « .. »"; return 1; fi
+  grep -qxF "$UPD_ROOT/install.sh" <<<"$list" || { echo "archive refusée : install.sh absent"; return 1; }
+  got=$(tar -xzOf - "$UPD_ROOT/backend/package.json" <"$a" 2>/dev/null | sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([0-9.]+)".*/\1/p' | head -1)
+  [[ "$got" == "$want" ]] || { echo "archive refusée : elle contient la version ${got:-inconnue}, pas $want"; return 1; }
+  [[ "$cur" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version installée illisible"; return 1; }
+  [[ "$want" != "$cur" && "$(printf '%s\n%s\n' "$cur" "$want" | sort -V | tail -1)" == "$want" ]] || { echo "refusé : $want n'est pas plus récente que la version installée ($cur)"; return 1; }
+  echo "archive vérifiée : $name, version $want"
 }
 
 case "$cmd" in
@@ -533,11 +559,65 @@ UNITEOF
     MP=/mnt/iptv-archive
     if mountpoint -q "$MP"; then echo "monté : $(df -h "$MP" | awk 'NR==2 {print $4" libres sur "$2}')"; else echo "non monté"; fi
     ;;
+  panel-update)
+    # Page Versions : met le panel à jour vers une release publiée. Un seul argument, vX.Y.Z ; jeton GitHub éventuel sur l'entrée standard.
+    # La mise à jour tourne dans une unité systemd à part (iptv-panel-update) : elle survit au redémarrage du service, et il n'y en a qu'une à la fois.
+    [[ $# -eq 1 ]] && valid_version "$1" || { echo "version invalide (format attendu : vX.Y.Z)"; exit 2; }
+    [[ $EUID -eq 0 ]] || { echo "root requis"; exit 1; }
+    if systemctl is-active --quiet iptv-panel-update 2>/dev/null; then echo "une mise à jour est déjà en cours"; exit 3; fi
+    tok=""; IFS= read -r -t 5 tok || true
+    rm -f "$UPD_HDR"
+    if [[ -n "$tok" ]]; then
+      [[ "$tok" =~ ^[A-Za-z0-9_]{20,255}$ ]] || { echo "jeton GitHub invalide"; exit 2; }
+      (umask 077; printf 'Authorization: Bearer %s\n' "$tok" >"$UPD_HDR")
+    fi
+    systemd-run --quiet --collect --unit=iptv-panel-update /usr/local/sbin/iptv-panel-helper panel-update-run "$1" || { rm -f "$UPD_HDR"; echo "lancement impossible (systemd-run) ou mise à jour déjà en cours"; exit 1; }
+    echo "mise à jour $1 lancée"
+    ;;
+  panel-update-run|panel-update-verify)
+    # Commandes internes : refusées par sudo (le service ne peut appeler que « panel-update vX.Y.Z »).
+    [[ -z "${SUDO_UID:-}" ]] || { echo "commande interne"; exit 2; }
+    if [[ "$cmd" == panel-update-verify ]]; then
+      [[ $# -eq 4 ]] && valid_version "$3" || { echo "usage : panel-update-verify <archive> <SHA256SUMS> <vX.Y.Z> <version installée>"; exit 2; }
+      upd_verify "$@"; exit $?
+    fi
+    [[ $# -eq 1 ]] && valid_version "$1" || { echo "version invalide (format attendu : vX.Y.Z)"; exit 2; }
+    [[ $EUID -eq 0 ]] || { echo "root requis"; exit 1; }
+    v="$1"; LOG="$UPD_DIR/update.log"; step=download
+    mkdir -p "$UPD_DIR"; chmod 755 "$UPD_DIR"; : >"$LOG"; chmod 644 "$LOG"
+    TMP=$(mktemp -d /var/tmp/iptv-panel-update.XXXXXX)
+    trap 'rm -rf "$TMP" "$UPD_HDR"' EXIT
+    fail() { echo "✖ $1" >>"$LOG"; upd_state "$v" "$step" failed "$1"; exit 1; }
+    hdr=(); [[ -s "$UPD_HDR" ]] && hdr=(-H "@$UPD_HDR")
+    api="https://api.github.com/repos/$UPD_REPO"
+    upd_state "$v" download running ""
+    echo "==== $(date -Is) mise à jour vers $v" >>"$LOG"
+    # 1. release du tag demandé : identifiants des deux fichiers (l'API des fichiers de release fonctionne aussi pour un dépôt privé)
+    curl -fsS --max-time 30 "${hdr[@]}" -H 'Accept: application/vnd.github+json' "$api/releases/tags/$v" -o "$TMP/rel.json" 2>>"$LOG" || fail "release $v introuvable sur GitHub (réseau, jeton ou version)"
+    ids=$(python3 -c 'import json,sys; a={x["name"]:x["id"] for x in json.load(open(sys.argv[1])).get("assets",[])}; print(a.get(sys.argv[2],""),a.get("SHA256SUMS",""))' "$TMP/rel.json" "$UPD_ROOT.tar.gz" 2>>"$LOG") || fail "réponse GitHub illisible"
+    read -r id_a id_s <<<"$ids" || true
+    [[ "${id_a:-}" =~ ^[0-9]+$ && "${id_s:-}" =~ ^[0-9]+$ ]] || fail "la release $v n'a pas les fichiers $UPD_ROOT.tar.gz et SHA256SUMS"
+    curl -fsSL --max-time 120 "${hdr[@]}" -H 'Accept: application/octet-stream' "$api/releases/assets/$id_s" -o "$TMP/SHA256SUMS" 2>>"$LOG" || fail "téléchargement de SHA256SUMS impossible"
+    curl -fsSL --max-time 1200 "${hdr[@]}" -H 'Accept: application/octet-stream' "$api/releases/assets/$id_a" -o "$TMP/pkg.tar.gz" 2>>"$LOG" || fail "téléchargement de l'archive impossible"
+    rm -f "$UPD_HDR"
+    echo "archive téléchargée ($(du -h "$TMP/pkg.tar.gz" | cut -f1))" >>"$LOG"
+    # 2. vérifications : rien n'est installé si l'une échoue
+    step=verify; upd_state "$v" verify running ""
+    cur=$(sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([0-9.]+)".*/\1/p' /opt/iptv-panel/backend/package.json 2>/dev/null | head -1)
+    msg=$(upd_verify "$TMP/pkg.tar.gz" "$TMP/SHA256SUMS" "$v" "$cur") || fail "$msg"
+    echo "$msg" >>"$LOG"
+    tar -xzf "$TMP/pkg.tar.gz" -C "$TMP" --no-same-owner >>"$LOG" 2>&1 || fail "extraction de l'archive impossible"
+    # 3. installation : la même commande que la mise à jour manuelle
+    step=install; upd_state "$v" install running ""
+    bash "$TMP/$UPD_ROOT/install.sh" --update >>"$LOG" 2>&1 || fail "install.sh --update a échoué (voir le journal)"
+    step=done; upd_state "$v" done ok ""
+    echo "✔ $(date -Is) mise à jour $v terminée" >>"$LOG"
+    ;;
   nginx-reload) nginx_apply; echo "reload OK" ;;
   status)
     echo "server_name: $(grep -m1 -E '^\s*server_name' "$SITE" 2>/dev/null | sed 's/^\s*//')"
     echo "cloudflare: $([[ -f $CF_CONF ]] && echo on || echo off)"
     if command -v certbot >/dev/null 2>&1; then certbot certificates 2>/dev/null | grep -E 'Certificate Name|Domains|Expiry' | sed 's/^\s*//'; else echo "certbot: non installé"; fi
     ;;
-  *) echo "usage: iptv-panel-helper domains|ports|ssl|force-https|self-update|hls-tmpfs|disk-clean|geoip-update|ssl-info|ssl-renew|cloudflare|allow-edge|revoke-edge|nginx-reload|status"; exit 1 ;;
+  *) echo "usage: iptv-panel-helper domains|ports|ssl|force-https|self-update|panel-update|hls-tmpfs|disk-clean|geoip-update|ssl-info|ssl-renew|cloudflare|allow-edge|revoke-edge|nginx-reload|status"; exit 1 ;;
 esac

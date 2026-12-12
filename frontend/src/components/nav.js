@@ -82,6 +82,7 @@ export const NAV = [
   { label: t('Système'), icon: Wrench, items: [
     { to: '/settings', label: t('Paramètres généraux'), icon: Settings, role: 'superadmin' },
     { to: '/backups', label: t('Sauvegardes'), icon: DatabaseBackup, role: 'superadmin' },
+    { to: '/versions', label: t('Versions'), icon: Upload, role: 'superadmin' },
     { to: '/landing-builder', label: t('Page d\'accueil'), icon: Globe, role: 'admin' },
     { to: '/migration', label: t('Import XUI'), icon: DatabaseZap, role: 'superadmin' },
     { to: '/monitors', label: t('Status des services'), icon: Activity, perm: 'monitors_manage' },
