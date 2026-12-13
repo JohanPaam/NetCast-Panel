@@ -1,5 +1,45 @@
 # Historique des versions — NetCast
 
+## [3.16.0] — 2026-12-13 — Replay sur toute la durée du catch-up, rubrique Replay et sous-titres du lecteur web
+
+### Replay limité à 2 jours alors que la chaîne garde 5 jours
+L'enregistrement était bien là, mais le guide des programmes ne gardait que 2 jours de passé : les applications ne pouvaient donc proposer que 3 jours (aujourd'hui, hier, avant-hier). De plus, chaque import d'une source EPG effaçait tous ses programmes, y compris ceux déjà diffusés.
+- Les programmes passés sont maintenant gardés aussi longtemps que le catch-up le plus long réglé sur vos chaînes, plus 1 jour de marge (2 jours au minimum, comme avant, si aucune chaîne n'a de catch-up).
+- L'import d'une source EPG ne supprime plus les programmes déjà diffusés. Il remplace seulement ce que la source fournit, sans doublon.
+- Le guide complet envoyé aux applications (fichier XMLTV) contient les programmes passés sur la durée de catch-up de chaque chaîne, au lieu de 12 heures pour toutes. Ce fichier est donc plus gros pour les chaînes en catch-up.
+
+À savoir :
+- **Les programmes déjà effacés ne reviennent pas.** L'historique se reconstitue jour après jour après la mise à jour : avec un catch-up de 5 jours, comptez 5 jours pour retrouver toute la profondeur.
+- **La table des programmes grossit en proportion.** Exemple avec un catch-up de 5 jours et une source qui annonce 7 jours à venir : 13 jours gardés au lieu de 9, soit environ une fois et demie la taille actuelle.
+- La purge de l'enregistrement lui-même n'a pas changé : elle supprime selon la durée réglée sur la chaîne, et plus tôt seulement quand l'espace disque passe sous le seuil.
+
+### « nullTéléfilm », « nullMagazine »
+La catégorie d'un programme était enregistrée précédée du mot « null » à l'import de l'EPG. Elle s'affichait ainsi dans la fenêtre « Enregistrements », dans le guide du panel et dans le guide envoyé aux applications. L'import est corrigé et les programmes déjà en base sont réparés à la mise à jour.
+
+### Lecteur web : nouvelle rubrique « Replay »
+À côté de TV, Films et Séries. Elle n'apparaît que si l'abonnement contient au moins une chaîne avec catch-up.
+- Accueil : les chaînes en replay de l'abonnement, avec recherche et filtre par catégorie.
+- Page d'une chaîne : un onglet par jour (Aujourd'hui, Hier, puis les jours précédents, jusqu'à la durée de catch-up de la chaîne) et la liste des programmes : heure, titre, durée, description.
+- Un clic lance le programme. Les programmes que l'enregistrement ne couvre pas sont grisés avec la mention « non disponible ».
+- Mêmes règles que le direct : un abonné ne voit et ne lance que les chaînes de ses bouquets ; un abonnement expiré ou désactivé est refusé ; le replay compte comme une connexion.
+
+Limites :
+- Le replay du lecteur web lit l'enregistrement tel quel, comme les applications. Si le son ou l'image de la chaîne n'est pas lisible par un navigateur (son AC3 par exemple), le programme est refusé avec le message « Replay de cette chaîne disponible uniquement depuis l'application ». Régler une qualité d'enregistrement sur la chaîne (Légère ou Forte) le rend lisible.
+- Une chaîne réglée sur « incompatible avec le lecteur web » n'est pas lisible en replay non plus.
+
+### Lecteur web : sous-titres qui chargent sans jamais s'afficher
+Trois défauts sont corrigés, pour les films et les séries :
+- Quand le film est servi par un edge, le navigateur refusait le fichier de sous-titres parce qu'il venait d'une autre adresse que la page. Rien ne s'affichait, sans message.
+- Quand la préparation des sous-titres échouait, le lecteur restait sur « préparation… » sans fin. Il affiche maintenant « Sous-titres indisponibles » et revient à « Aucun ».
+- Après une reprise de lecture ou un changement de piste audio, les sous-titres étaient décalés de la durée déjà passée.
+
+« Aucun » retire bien les sous-titres affichés. Les sous-titres image (DVD, Blu-ray, TNT) ne sont pas proposés : un navigateur ne peut pas les afficher sans réencoder la vidéo.
+
+Non fait dans cette version : les sous-titres sur le direct et sur le replay. Les chaînes diffusent des sous-titres image ou télétexte, qui demandent une modification du moteur de diffusion.
+
+### Mise à jour
+Main, puis edges (le replay et les sous-titres sont servis par les serveurs qui diffusent). Une migration, appliquée sur le main : elle répare les catégories et peut durer quelques secondes sur une grosse table de programmes.
+
 ## [3.15.0] — 2026-12-12 — Page « Versions » : mise à jour du panel depuis le panel
 
 ### Nouvelle page Système → Versions

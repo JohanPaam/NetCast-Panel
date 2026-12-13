@@ -1,11 +1,12 @@
 // Lecteur vidéo : HLS (hls.js ou natif Safari), fichier direct, URL externe. Gestion erreurs/retry, autoplay avec
 // fallback, volume mémorisé, plein écran, reprise, barre de progression « durée totale » pour les sessions VOD HLS.
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { AlertTriangle, Loader2, Maximize, Minimize, Pause, Play, RotateCw, SkipBack, SkipForward, Volume2, VolumeX, Captions } from 'lucide-react';
 import { STR } from '../strings.js';
 import { get } from '../lib/api.js';
 import { fmtTime, getVolume, saveVolume, setResume, browserCaps } from './lib.js';
+import { shiftVtt } from './pure.js';
 
 const S = STR.watch;
 const LIVE_RETRIES = 6;
@@ -54,16 +55,6 @@ function Player({ play, startAt = 0, resumeKey, onEnded, onNext, onPrev, onKeyNa
   // Pistes (VOD) : audio = relance la lecture avec la piste choisie (session HLS avec -map, via onAudioChange) ; sous-titres = <track> WebVTT
   const [tracksOpen, setTracksOpen] = useState(false); const [subIdx, setSubIdx] = useState(() => { const d = (play?.tracks?.subs || []).find((x) => x.default && !x.forced); return d ? d.index : null; });
   const tracks = play?.tracks || null; const hasTracks = !!tracks && ((tracks.audio?.length || 0) > 1 || (tracks.subs?.length || 0) > 0);
-  // sous-titres : extraits en arrière-plan côté serveur → on interroge le statut (pending / ready / error) avant d'attacher le <track>
-  const [subState, setSubState] = useState({}); // idx -> { status, url, error }
-  useEffect(() => {
-    if (subIdx === null || !play?.token) return;
-    let stop = false; const tick = async () => {
-      try { const j = await get(`/play/sub/${play.token}/${subIdx}.json`); if (stop) return; setSubState((st) => ({ ...st, [subIdx]: j })); if (j.status === 'pending') setTimeout(tick, 4000); }
-      catch { if (!stop) setTimeout(tick, 6000); }
-    }; tick(); return () => { stop = true; };
-  }, [subIdx, play?.token]);
-  useEffect(() => { const v = videoRef.current; if (!v) return; for (const tt of v.textTracks || []) tt.mode = (tt.id === `sub-${subIdx}`) ? 'showing' : 'disabled'; }, [subIdx, status, subState]);
   const [muted, setMuted] = useState(() => getVolume().muted);
   const [offset, setOffset] = useState(0); // décalage (s) de la session VOD HLS lancée avec ?start=
   const offsetRef = useRef(0); useEffect(() => { offsetRef.current = offset; }, [offset]);
@@ -79,6 +70,37 @@ function Player({ play, startAt = 0, resumeKey, onEnded, onNext, onPrev, onKeyNa
   const useHls = kind === 'hls' || (kind === 'external' && isM3u8(url));
   // Session VOD HLS (playlist event qui grandit) : le seek natif est limité à la partie produite → barre de progression dédiée
   const session = !live && kind === 'hls' && vodDur > 0;
+  // Sous-titres (3.16.0) : extraits côté serveur (statut pending / ready / error), chargés en texte puis recalés sur la chronologie du lecteur.
+  // Avant, le fichier WebVTT était attaché tel quel : décalé dès que la lecture ne partait pas du début du fichier (reprise, changement
+  // de piste audio), refusé par le navigateur quand un edge le sert (autre adresse), et l'attente ne s'arrêtait jamais en cas d'échec.
+  const [subState, setSubState] = useState({}); // idx -> { status, text }
+  const [subMsg, setSubMsg] = useState('');
+  useEffect(() => { if (!subMsg) return; const tm = setTimeout(() => setSubMsg(''), 5000); return () => clearTimeout(tm); }, [subMsg]);
+  useEffect(() => {
+    if (subIdx === null || !play?.token) return;
+    let stop = false, fails = 0; const t0 = Date.now();
+    const giveUp = () => { if (stop) return; setSubMsg(S.subUnavailable); setSubIdx(null); };
+    const tick = async () => {
+      if (stop) return;
+      try {
+        const j = await get(`/play/sub/${play.token}/${subIdx}.json`); if (stop) return;
+        if (j.status === 'ready') {
+          const r = await fetch(j.url); if (!r.ok) return giveUp();
+          const text = await r.text(); if (stop) return;
+          if (!text.includes('-->')) return giveUp();
+          setSubState((st) => ({ ...st, [subIdx]: { status: 'ready', text } })); return;
+        }
+        if (j.status === 'error' || Date.now() - t0 > 20 * 60000) return giveUp();
+        setSubState((st) => ({ ...st, [subIdx]: { status: 'pending' } })); setTimeout(tick, 4000);
+      } catch (e) { if (stop) return; if ((e?.status >= 400 && e.status < 500 && e.status !== 429) || ++fails >= 5) return giveUp(); setTimeout(tick, 6000); }
+    };
+    tick(); return () => { stop = true; };
+  }, [subIdx, play?.token]);
+  const subTrack = subIdx === null ? null : (tracks?.subs || []).find((x) => x.index === subIdx) || null;
+  const subText = subIdx === null ? null : subState[subIdx]?.text || null;
+  const subUrl = useMemo(() => (subText ? URL.createObjectURL(new Blob([shiftVtt(subText, -offset)], { type: 'text/vtt' })) : null), [subText, offset]);
+  useEffect(() => () => { if (subUrl) URL.revokeObjectURL(subUrl); }, [subUrl]);
+  useEffect(() => { const v = videoRef.current; if (!v) return; for (const tt of v.textTracks || []) tt.mode = tt.id === 'sub-on' ? 'showing' : 'disabled'; }, [subUrl, status]);
   // battement toutes les 30 s (même en pause) : garde la session VOD et le jeton vivants côté serveur
   useEffect(() => {
     if (!session || !play?.token) return;
@@ -250,7 +272,7 @@ function Player({ play, startAt = 0, resumeKey, onEnded, onNext, onPrev, onKeyNa
     <div ref={boxRef} tabIndex={0} onKeyDown={onKey} onMouseMove={showUi} onTouchStart={() => { touchRef.current = true; }} onMouseLeave={() => { const v = videoRef.current; if (v && !v.paused && drag === null) setUi(false); }}
       className={`relative bg-black select-none outline-none focus-visible:ring-2 focus-visible:ring-accent group overflow-hidden ${showBar ? '' : 'cursor-none'} ${fs ? 'flex items-center justify-center' : ''} ${className}`} aria-label={play?.title || ''}>
       {/* un seul lecteur : pas de contrôles natifs (ils doublaient la barre « durée totale » des sessions VOD) */}
-      <video ref={videoRef} className={`w-full h-full ${fs ? 'max-h-screen' : ''} bg-black`} playsInline autoPlay preload="auto" controlsList="nodownload noplaybackrate" poster={play?.poster || undefined} onClick={onSurfaceClick} onDoubleClick={toggleFs}>{(tracks?.subs || []).filter((t) => subState[t.index]?.status === 'ready').map((t) => <track key={t.index} id={`sub-${t.index}`} kind="subtitles" src={subState[t.index].url || t.url} srcLang={t.lang || 'und'} label={trackLabel(t)} default={t.index === subIdx} />)}</video>
+      <video ref={videoRef} className={`w-full h-full ${fs ? 'max-h-screen' : ''} bg-black`} playsInline autoPlay preload="auto" controlsList="nodownload noplaybackrate" poster={play?.poster || undefined} onClick={onSurfaceClick} onDoubleClick={toggleFs}>{subUrl && <track key={subUrl} id="sub-on" kind="subtitles" src={subUrl} srcLang={subTrack?.lang || 'und'} label={subTrack ? trackLabel(subTrack) : ''} default />}</video>
       {!introDone && intro && (
         <div className="absolute inset-0 z-30 bg-black flex items-center justify-center">
           <video ref={introRef} src={intro} className="w-full h-full object-contain bg-black" playsInline preload="auto" onEnded={() => setIntroDone(true)} onError={() => setIntroDone(true)} />
@@ -258,6 +280,7 @@ function Player({ play, startAt = 0, resumeKey, onEnded, onNext, onPrev, onKeyNa
         </div>
       )}
       {subIdx !== null && subState[subIdx]?.status === 'pending' && status === 'playing' && <div className="absolute bottom-20 left-1/2 -translate-x-1/2 text-xs bg-black/60 text-white px-2 py-1 rounded pointer-events-none">{S.subPreparingLong}</div>}
+      {subMsg && <div className="absolute bottom-20 left-1/2 -translate-x-1/2 text-xs bg-black/70 text-white px-2 py-1 rounded pointer-events-none" role="status">{subMsg}</div>}
       {/* Titre (haut) — n'empiète plus sur les boutons : ceux-ci sont dans la barre du bas */}
       {(play?.title || subtitle) && status !== 'error' && (
         <div className={`absolute top-0 inset-x-0 p-3 pointer-events-none bg-gradient-to-b from-black/70 to-transparent transition-opacity ${showBar ? 'opacity-100' : 'opacity-0'}`}>

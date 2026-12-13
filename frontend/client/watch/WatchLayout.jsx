@@ -1,7 +1,8 @@
 // Layout du lecteur web : barre latérale (desktop) / barre d'onglets en bas (mobile). Thème sombre forcé (.watch-root).
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, Link } from 'react-router-dom';
-import { Tv, Film, Clapperboard, Home, MonitorX } from 'lucide-react';
+import { Tv, Film, Clapperboard, Home, MonitorX, History } from 'lucide-react';
+import { get } from '../lib/api.js';
 import { browserCaps } from './lib.js';
 import { useClient } from '../App.jsx';
 import { STR } from '../strings.js';
@@ -17,6 +18,10 @@ export default function WatchLayout() {
     meta?.setAttribute('content', '#0b0f1e'); document.documentElement.classList.add('watch-mode');
     return () => { meta?.setAttribute('content', prev || '#0b0f1e'); document.documentElement.classList.remove('watch-mode'); };
   }, []);
+  // rubrique Replay (3.16.0) : seulement si la line a au moins une chaîne avec catch-up
+  const [hasReplay, setHasReplay] = useState(false);
+  useEffect(() => { get('/catalog/live').then((d) => setHasReplay((d?.channels || []).some((c) => c.archive_hours > 0))).catch(() => {}); }, []);
+  const nav = hasReplay ? [...NAV, ['/watch/replay', S.replay, History]] : NAV;
   const item = (to, label, Icon, cls) => (
     <NavLink key={to} to={to} className={({ isActive }) => `${cls} ${isActive ? 'text-white bg-accent/90 shadow-[0_6px_18px_-6px_rgb(var(--c-accent)/.8)]' : 'text-ink-soft hover:text-ink-strong hover:bg-bg-3'}`} title={label}>
       <Icon size={22} /><span className="text-[11px] md:text-xs font-medium leading-none">{label}</span>
@@ -42,7 +47,7 @@ export default function WatchLayout() {
         <Link to="/watch/tv" className="mb-3 w-11 h-11 rounded-xl bg-accent text-white flex items-center justify-center font-bold text-lg overflow-hidden" title={config?.panel_name || 'NetCast'}>
           {config?.logo_url ? <img src={config.logo_url} alt="" className="w-full h-full object-contain" /> : '▶'}
         </Link>
-        {NAV.map(([to, label, Icon]) => item(to, label, Icon, 'w-16 py-2.5 rounded-xl flex flex-col items-center gap-1 transition-colors'))}
+        {nav.map(([to, label, Icon]) => item(to, label, Icon, 'w-16 py-2.5 rounded-xl flex flex-col items-center gap-1 transition-colors'))}
         <div className="mt-auto">
           <Link to="/" className="w-16 py-2.5 rounded-xl flex flex-col items-center gap-1 text-ink-soft hover:text-ink-strong hover:bg-bg-3 transition-colors" title={S.backPortalLong}><Home size={22} /><span className="text-[11px] font-medium leading-none text-center">{S.backPortal}</span></Link>
         </div>
@@ -54,7 +59,7 @@ export default function WatchLayout() {
       </div>
       {/* Barre d'onglets mobile */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-bg-2/95 backdrop-blur border-t border-line flex items-stretch" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }} aria-label={S.cta}>
-        {NAV.map(([to, label, Icon]) => item(to, label, Icon, 'flex-1 py-2 flex flex-col items-center gap-1 rounded-none'))}
+        {nav.map(([to, label, Icon]) => item(to, label, Icon, 'flex-1 py-2 flex flex-col items-center gap-1 rounded-none'))}
         <Link to="/" className="flex-1 py-2 flex flex-col items-center gap-1 text-ink-soft hover:text-ink-strong" title={S.backPortalLong}><Home size={22} /><span className="text-[11px] font-medium leading-none">{S.backPortal}</span></Link>
       </nav>
     </div>

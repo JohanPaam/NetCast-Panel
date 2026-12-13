@@ -18,7 +18,10 @@ import { lineContent, lineStatus, checkLineAccess, touchConnection, endConnectio
 import { catalog } from '../xtream/playerApi.js';
 import { serveLocalFile, proxyRemote } from '../xtream/playback.js';
 import { resolveRemoteUrl } from '../lib/remoteUrl.js';
-import { pickServer, pickVodServer, serverBaseUrl } from '../services/loadBalancer.js';
+import { pickServer, pickVodServer, serverBaseUrl, onlineServers } from '../services/loadBalancer.js';
+import { archiveHours } from '../lib/epgWindow.js';
+import { archiveRanges, replayCovered, replayRefusal, chooseSegments, replayPlaylist } from '../lib/replay.js';
+import { archiveTimes } from '../services/archiveIndex.js';
 import { countLaunch } from '../services/watchStats.js';
 import { probeVodFile, vodKindFor, vodKindByContainer, normCaps } from '../services/vodProbe.js';
 import { webVodDir, currentVodDir } from '../services/webVod.js';
@@ -28,7 +31,7 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
 const SEG_RE = /^(seg_\d{1,8}\.(ts|m4s)|init\.mp4)$/;
 import { rewriteLivePlaylist, AD_SEG_RE } from '../services/ads.js';
 const TOKEN_TTL = 6 * 3600;           // jetons de lecture : 6 h, rafraîchis à chaque accès
-const PLAY_TYPES = ['live', 'movie', 'episode'];
+const PLAY_TYPES = ['live', 'movie', 'episode', 'replay'];
 const MIME_M3U8 = 'application/vnd.apple.mpegurl';
 const MIME_TS = 'video/mp2t';
 const isHttp = (s) => /^https?:\/\//i.test(String(s || ''));
@@ -46,18 +49,18 @@ const iso = (d) => (d ? new Date(d).toISOString() : null);
 const likeEscape = (s) => String(s).replace(/[\\%_]/g, (c) => '\\' + c);
 
 // ---------- Jetons de lecture (Redis partagé main / edges) ----------
-async function issueToken(line, type, id, ua = '', caps = null, audio = null) {
+async function issueToken(line, type, id, ua = '', caps = null, audio = null, extra = null) {
   const capsJson = JSON.stringify(normCaps(caps)); const audioStr = audio == null || audio === '' ? '' : String(Number(audio));
   const idxKey = `cpt:idx:${line.id}:${type}:${id}`; // 1 jeton actif par (line, type, id) : renouvelé
   const existing = await redis.get(idxKey);
   if (existing && TOKEN_RE.test(existing) && (await redis.exists(`cpt:${existing}`))) {
     await redis.expire(`cpt:${existing}`, TOKEN_TTL); await redis.expire(idxKey, TOKEN_TTL);
-    await redis.hset(`cpt:${existing}`, { ...(ua ? { ua: String(ua).slice(0, 250) } : {}), caps: capsJson, audio: audioStr }).catch(() => {});
+    await redis.hset(`cpt:${existing}`, { ...(ua ? { ua: String(ua).slice(0, 250) } : {}), caps: capsJson, audio: audioStr, ...(extra || {}) }).catch(() => {});
     return existing;
   }
   const token = crypto.randomBytes(24).toString('base64url');
   const pipe = redis.pipeline();
-  pipe.hset(`cpt:${token}`, { line_id: line.id, type, id, created: Date.now(), ua: String(ua || '').slice(0, 250), caps: capsJson, audio: audioStr });
+  pipe.hset(`cpt:${token}`, { line_id: line.id, type, id, created: Date.now(), ua: String(ua || '').slice(0, 250), caps: capsJson, audio: audioStr, ...(extra || {}) });
   pipe.expire(`cpt:${token}`, TOKEN_TTL);
   pipe.set(idxKey, token, 'EX', TOKEN_TTL);
   await pipe.exec();
@@ -71,7 +74,7 @@ async function readToken(token) {
   if (!id || !lineId) return null;
   await redis.expire(`cpt:${token}`, TOKEN_TTL);
   let caps = null; try { caps = h.caps ? JSON.parse(h.caps) : null; } catch {}
-  return { token, line_id: lineId, type: h.type, id, created: Number(h.created) || 0, ua: h.ua || '', caps: normCaps(caps), audio: h.audio !== undefined && h.audio !== '' ? Number(h.audio) : null, via: h.via && /^https?:\/\//.test(h.via) ? h.via : '' };
+  return { token, line_id: lineId, type: h.type, id, created: Number(h.created) || 0, ua: h.ua || '', caps: normCaps(caps), audio: h.audio !== undefined && h.audio !== '' ? Number(h.audio) : null, via: h.via && /^https?:\/\//.test(h.via) ? h.via : '', start: Number(h.start) || 0, dur: Number(h.dur) || 0 };
 }
 /** Line par id (cache Redis 15 s : les segments arrivent toutes les 4 s) */
 async function loadLine(id) {
@@ -263,6 +266,22 @@ export async function clientCatalogRoutes(app) {
     return epgFilter(rows, s).map((p) => ({ title: p.title || '', description: p.description || '', start: iso(p.start_at), stop: iso(p.stop_at) }));
   });
 
+  // ---------- Replay (3.16.0) : programmes passés ou en cours d'une chaîne, sur sa durée de catch-up ----------
+  app.get('/replay/:id', { preHandler: clientAuth }, async (req, reply) => {
+    const id = toInt(req.params.id); if (!id) return err(reply, 400, 'Identifiant invalide');
+    const content = await lineContent(req.line);
+    const s = await one('SELECT id, name, logo, epg_channel_id, epg_source_id, epg_lang, tv_archive_duration, tv_archive_hours, tv_archive_server_id FROM streams WHERE id=$1 AND enabled = true AND system_key IS NULL', [id]);
+    const hours = archiveHours(s);
+    const no = replayRefusal({ status: lineStatus(req.line), inBouquet: content.streams.includes(id), stream: s, hours });
+    if (no) return err(reply, no.code, no.error);
+    return cacheGet(`cpc:replay:${id}`, 120, async () => {
+      const ranges = archiveRanges(await archiveTimes(s), Number(getSetting('archive_segment_seconds', 60)) || 60);
+      const rows = s.epg_channel_id ? await many(`SELECT source_id, lang, title, description, category, start_at, stop_at FROM epg_programmes WHERE channel_id = $1 AND stop_at > now() - ($2::int * interval '1 hour') AND start_at < now() ORDER BY start_at`, [s.epg_channel_id, hours]) : [];
+      const now = Date.now();
+      return { id: s.id, name: s.name, logo: s.logo || null, hours, programmes: epgFilter(rows, s).map((p) => ({ title: p.title || '', description: (p.description || '').slice(0, 600), category: p.category || null, start: iso(p.start_at), stop: iso(p.stop_at), available: replayCovered(+new Date(p.start_at), +new Date(p.stop_at), ranges, now) })) };
+    });
+  });
+
   // ---------- Films / séries (paginés, SQL paramétré) ----------
   const SORTS = {
     movies: { added: 'm.added_at DESC NULLS LAST, m.id DESC', name: 'm.name ASC, m.id ASC', year: 'm.year DESC NULLS LAST, m.id DESC', rating: 'm.rating DESC NULLS LAST, m.id DESC' },
@@ -337,6 +356,22 @@ export async function clientCatalogRoutes(app) {
     const st = lineStatus(line);
     if (st !== 'Active') return err(reply, 403, st === 'Expired' ? 'Abonnement expiré' : 'Abonnement désactivé');
     const content = await lineContent(line);
+
+    // Replay (3.16.0) : même archive et même playlist HLS que le replay des applications, avec un jeton de lecture à la place du mot de passe
+    if (type === 'replay') {
+      const s = await one('SELECT s.*, p.ffmpeg_args AS profile_args FROM streams s LEFT JOIN transcode_profiles p ON p.id = s.transcode_profile_id WHERE s.id=$1 AND s.enabled = true AND s.system_key IS NULL', [id]);
+      const start = Date.parse(String(b.start || '')), stop = Date.parse(String(b.stop || ''));
+      const no = replayRefusal({ status: st, inBouquet: content.streams.includes(id), stream: s, hours: archiveHours(s), start, stop });
+      if (no) return err(reply, no.code, no.error);
+      if (s.web_player === 'off') return err(reply, 415, 'Chaîne disponible uniquement depuis l\'application');
+      const caps = normCaps(b.caps);
+      if (String(getSetting('web_player_hevc_policy', 'require') || 'require') !== 'transcode' && !caps.hevc) return err(reply, 415, 'Votre navigateur ne prend pas en charge le décodage HEVC (x265). Utilisez votre application.');
+      // archive enregistrée telle quelle : un son ou une image que le navigateur ne sait pas lire → refus clair plutôt qu'un écran noir ou muet
+      const d = (s.tv_archive_quality || getSetting('archive_quality', 'off') || 'off') === 'off' ? sm.webDecisionFromRow(s) : null;
+      if (d?.known && (!d.audio_copy || (!d.video_copy && !d.deinterlace))) return err(reply, 415, 'Replay de cette chaîne disponible uniquement depuis l\'application');
+      const token = await issueToken(line, 'replay', id, req.headers['user-agent'], caps, null, { start: String(start), dur: String(Math.ceil((stop - start) / 1000)) });
+      return { kind: 'hls', url: `/client/api/play/replay/${token}/index.m3u8`, token, expires_in: TOKEN_TTL, mime: MIME_M3U8, title: s.name, poster: s.logo || null, replay: { start: iso(start), stop: iso(stop) } };
+    }
 
     if (type === 'live') {
       if (!content.streams.includes(id)) return err(reply, 403, 'Chaîne hors de votre abonnement');
@@ -573,10 +608,55 @@ export async function clientPlayRoutes(app) {
     await sm.touchVodSession(g.t.token, null);
     return { ok: true };
   });
+  // ---------- Replay (3.16.0) : playlist HLS des fichiers minute de l'archive + fichiers, servis par le serveur qui enregistre ----------
+  const segMs = () => (Number(getSetting('archive_segment_seconds', 60)) || 60) * 1000;
+  const replayGuard = async (req, reply) => {
+    const g = await playGuard(req, reply, ['replay']); if (!g) return null;
+    if (!g.t.start || !g.t.dur) { err(reply, 403, 'Jeton de lecture invalide ou expiré'); return null; }
+    if (!g.content.streams.includes(g.t.id)) { await logRefusal(g.line, `replay chaîne #${g.t.id} hors bouquet`, req); err(reply, 403, 'Chaîne hors de votre abonnement'); return null; }
+    return g;
+  };
+  const archiveServer = async (sid) => (await onlineServers().catch(() => [])).find((s) => Number(s.id) === Number(sid) && s.enabled !== false) || await one('SELECT * FROM servers WHERE id=$1 AND enabled=true', [sid]);
+  app.get('/play/replay/:token/index.m3u8', async (req, reply) => {
+    const g = await replayGuard(req, reply); if (!g) return;
+    const { t, line } = g; const id = t.id;
+    const stream = await one('SELECT id, tv_archive_duration, tv_archive_hours, tv_archive_server_id FROM streams WHERE id=$1 AND enabled = true', [id]);
+    if (!stream || !archiveHours(stream)) return err(reply, 404, 'Replay indisponible pour cette chaîne');
+    const elsewhere = async (sid, again) => { const srv = await archiveServer(sid); return srv ? `${serverBaseUrl(srv, req)}/client/api/play/replay/${t.token}/index.m3u8${again ? '?_r=1' : ''}` : null; };
+    // archive enregistrée sur un serveur précis : on y redirige
+    if (stream.tv_archive_server_id && Number(stream.tv_archive_server_id) !== config.serverId) { const to = await elsewhere(stream.tv_archive_server_id, false); if (to) return reply.redirect(to, 302); }
+    let files = [];
+    try { files = (await fs.promises.readdir(sm.archivePath(id))).filter((f) => /^\d+\.ts$/.test(f)).map((f) => ({ t: Number(f.slice(0, -3)) * 1000 })).sort((a, b) => a.t - b.t); } catch {}
+    const chosen = chooseSegments(files, t.start, t.start + t.dur * 1000, segMs());
+    if (!chosen.length && !stream.tv_archive_server_id && !req.query?._r) {
+      // pas d'archive ici : la chaîne (et son archive) est peut-être sur un autre serveur — on y redirige une fois
+      const others = (await sm.runningServers(id).catch(() => [])).filter((x) => Number(x) !== config.serverId);
+      if (others.length) { const to = await elsewhere(others[0], true); if (to) return reply.redirect(to, 302); }
+    }
+    if (!chosen.length) return err(reply, 404, 'Enregistrement indisponible pour cette période');
+    const conn = await touchConnection(line, req, { type: 'timeshift', id, container: 'm3u8' });
+    if (!conn.ok) { await logRefusal(line, conn.reason, req); return err(reply, 429, conn.reason); }
+    return sendPlaylist(reply, replayPlaylist(chosen, segMs(), t.start, (x) => `${x.t / 1000}.ts`));
+  });
+  app.get('/play/replay/:token/:seg', async (req, reply) => {
+    const m = /^(\d{9,11})\.ts$/.exec(String(req.params.seg || '')); if (!m) return err(reply, 404, 'Segment introuvable');
+    const g = await replayGuard(req, reply); if (!g) return;
+    // le jeton ne donne accès qu'à la période demandée
+    const at = Number(m[1]) * 1000; if (!(at + segMs() > g.t.start && at < g.t.start + g.t.dur * 1000)) return err(reply, 403, 'Segment hors de la période demandée');
+    const file = path.join(sm.archivePath(g.t.id), `${m[1]}.ts`); let st = null; try { st = fs.statSync(file); } catch {}
+    if (!st?.isFile()) return err(reply, 404, 'Enregistrement expiré');
+    const conn = await touchConnection(g.line, req, { type: 'timeshift', id: g.t.id, container: 'm3u8' });
+    if (!conn.ok) return err(reply, 429, conn.reason);
+    reply.header('Content-Type', MIME_TS).header('Content-Length', String(st.size)).header('Cache-Control', 'private, max-age=3600').header('Access-Control-Allow-Origin', '*');
+    return reply.send(fs.createReadStream(file));
+  });
   // ---------- Sous-titres texte extraits en WebVTT (cache disque par fichier + piste) ----------
   // L'extraction lit TOUT le fichier (les sous-titres sont entrelacés) : plusieurs minutes sur un gros MKV distant → lancée en
   // arrière-plan ; le lecteur interroge /play/sub/<token>/<idx>.json (pending / ready / error) puis charge le .vtt.
-  const subJobs = new Map(); // out -> { startedAt, error }
+  const subJobs = new Map(); // out -> { startedAt, error } (extractions lancées par CE worker)
+  // 3.16.0 — état partagé (Redis) entre les workers de ce serveur. Avant, chaque worker lançait son propre FFmpeg sur le même fichier
+  // et ne voyait pas l'échec des autres : une extraction impossible restait « en préparation » sans fin.
+  const subKey = (out) => `websub:${config.serverId}:${path.basename(out, '.vtt')}`;
   const subPaths = async (req, reply, g, idx) => {
     let src = g.item.source;
     if (isHttp(src)) src = await resolveRemoteUrl(src);
@@ -584,13 +664,14 @@ export async function clientPlayRoutes(app) {
     const dir = path.join(config.dataDir, 'subcache'); fs.mkdirSync(dir, { recursive: true });
     return { src, out: path.join(dir, `${crypto.createHash('sha1').update(`${src}#${idx}`).digest('hex').slice(0, 32)}.vtt`) };
   };
-  const startSubJob = (src, idx, out) => {
+  const startSubJob = async (src, idx, out) => {
     if (fs.existsSync(out) || subJobs.has(out)) return;
+    if (!(await redis.set(subKey(out), 'pending', 'EX', 31 * 60, 'NX').catch(() => 'OK'))) return; // déjà lancée par un autre worker
     const job = { startedAt: Date.now(), error: null }; subJobs.set(out, job);
-    const tmp = out + '.tmp';
+    const tmp = `${out}.${process.pid}.tmp`;
     execFile(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...(isHttp(src) ? ['-user_agent', 'NetCast-WebVod', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'] : []), '-i', src, '-map', `0:${idx}`, '-c:s', 'webvtt', '-f', 'webvtt', tmp], { timeout: 30 * 60000, maxBuffer: 4 * 1024 * 1024 }, (e, so, se) => {
-      if (e) { job.error = (se || e.message).trim().slice(-200) || 'extraction impossible'; try { fs.unlinkSync(tmp); } catch {} sysLog('vod', `Lecteur web : sous-titres piste ${idx} impossibles (${path.basename(src)}) : ${job.error}`, { level: 'warn' }); setTimeout(() => subJobs.delete(out), 60000); return; }
-      try { fs.renameSync(tmp, out); } catch (err) { job.error = err.message; }
+      if (e) { job.error = (se || e.message).trim().slice(-200) || 'extraction impossible'; try { fs.unlinkSync(tmp); } catch {} sysLog('vod', `Lecteur web : sous-titres piste ${idx} impossibles (${path.basename(src)}) : ${job.error}`, { level: 'warn' }); subJobs.delete(out); redis.set(subKey(out), 'error', 'EX', 600).catch(() => {}); return; }
+      try { fs.renameSync(tmp, out); redis.del(subKey(out)).catch(() => {}); } catch { redis.set(subKey(out), 'error', 'EX', 600).catch(() => {}); }
       subJobs.delete(out);
     });
   };
@@ -599,9 +680,10 @@ export async function clientPlayRoutes(app) {
     const g = await vodGuard(req, reply); if (!g) return;
     const idx = Number(m[1]); const p = await subPaths(req, reply, g, `${idx}.${m[2]}`);
     if (p.redirect) return reply.redirect(p.redirect, 302); if (p.error) return err(reply, 404, p.error);
-    if (!fs.existsSync(p.out)) startSubJob(p.src, idx, p.out);
-    if (m[2] === 'json') { const job = subJobs.get(p.out); return { status: fs.existsSync(p.out) ? 'ready' : job?.error ? 'error' : 'pending', error: job?.error || null, url: `/client/api/play/sub/${g.t.token}/${idx}.vtt`, since: job?.startedAt || null }; }
-    if (!fs.existsSync(p.out)) { const job = subJobs.get(p.out); return reply.code(job?.error ? 415 : 202).header('Retry-After', '5').send({ error: job?.error || 'Sous-titres en préparation' }); }
+    let state = fs.existsSync(p.out) ? 'ready' : await redis.get(subKey(p.out)).catch(() => null);
+    if (!state) { await startSubJob(p.src, idx, p.out); state = 'pending'; }
+    if (m[2] === 'json') return { status: state, error: state === 'error' ? 'Sous-titres indisponibles' : null, url: `/client/api/play/sub/${g.t.token}/${idx}.vtt` };
+    if (state !== 'ready') return reply.code(state === 'error' ? 415 : 202).header('Retry-After', '5').send({ error: state === 'error' ? 'Sous-titres indisponibles' : 'Sous-titres en préparation' });
     reply.header('Content-Type', 'text/vtt; charset=utf-8').header('Cache-Control', 'private, max-age=3600').header('Access-Control-Allow-Origin', '*');
     return reply.send(fs.createReadStream(p.out));
   });

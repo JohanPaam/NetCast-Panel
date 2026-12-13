@@ -7,6 +7,10 @@ import sax from 'sax';
 import { request as undiciRequest } from 'undici';
 import { pool, query, many, one } from '../db/pool.js';
 import { sysLog } from '../lib/logger.js';
+import { epgKeepDays, replaceOldProgrammes } from '../lib/epgWindow.js';
+
+/** Jours de programmes passés à garder (3.16.0) : selon la plus longue durée de catch-up des chaînes */
+const keepDays = async () => epgKeepDays((await one('SELECT COALESCE(max(GREATEST(tv_archive_hours, tv_archive_duration * 24)), 0)::int AS h FROM streams'))?.h);
 
 function parseXmltvDate(s) {
   // 20240101120000 +0100
@@ -34,7 +38,7 @@ async function openSource(url) {
 
 const running = new Set();
 
-/** Importe une source EPG. Remplace intégralement les données de la source. */
+/** Importe une source EPG. Remplace ce que la source fournit ; les programmes passés qu'elle ne fournit plus sont gardés (3.16.0, replay). */
 export async function importEpgSource(sourceId) {
   if (running.has(sourceId)) return { ok: false, error: 'déjà en cours' };
   running.add(sourceId);
@@ -44,8 +48,10 @@ export async function importEpgSource(sourceId) {
   let channels = 0, programmes = 0;
   try {
     const input = await openSource(src.url);
+    const keepFrom = Date.now() - (await keepDays()) * 86400e3;
     await client.query('BEGIN');
-    await client.query('DELETE FROM epg_programmes WHERE source_id=$1', [sourceId]);
+    // 3.16.0 — les programmes de la source ne sont plus tous effacés avant l'import : les anciens sont retirés après, seulement là où la source les remplace
+    const lastOld = (await client.query('SELECT COALESCE(max(id), 0) AS id FROM epg_programmes')).rows[0].id;
     await client.query('DELETE FROM epg_channels WHERE source_id=$1', [sourceId]);
 
     const parser = sax.createStream(true, { trim: true });
@@ -68,7 +74,7 @@ export async function importEpgSource(sourceId) {
     parser.on('opentag', (node) => {
       const a = node.attributes;
       if (node.name === 'channel') cur = { kind: 'channel', id: a.id, name: '', icon: '' };
-      else if (node.name === 'programme') cur = { kind: 'programme', channel: a.channel, start: parseXmltvDate(a.start), stop: parseXmltvDate(a.stop), title: '', desc: '', lang: null, category: null };
+      else if (node.name === 'programme') cur = { kind: 'programme', channel: a.channel, start: parseXmltvDate(a.start), stop: parseXmltvDate(a.stop), title: '', desc: '', lang: null, category: '' };
       else if (cur) {
         if (node.name === 'display-name' && !cur.name) textTarget = 'name';
         else if (node.name === 'icon' && cur.kind === 'channel') cur.icon = a.src || '';
@@ -86,7 +92,7 @@ export async function importEpgSource(sourceId) {
         pending.push(client.query('INSERT INTO epg_channels (source_id, channel_id, display_name, icon) VALUES ($1,$2,$3,$4) ON CONFLICT (source_id, channel_id) DO UPDATE SET display_name=EXCLUDED.display_name, icon=EXCLUDED.icon', [sourceId, cur.id, cur.name.slice(0, 255), cur.icon]));
         cur = null;
       } else if (name === 'programme' && cur?.kind === 'programme') {
-        if (cur.start && cur.stop && cur.stop > new Date(Date.now() - 2 * 86400e3)) { programmes++; batch.push({ ...cur, title: cur.title.slice(0, 1000), category: cur.category?.slice(0, 128) }); }
+        if (cur.start && cur.stop && cur.stop > keepFrom) { programmes++; batch.push({ ...cur, title: cur.title.slice(0, 1000), category: cur.category.slice(0, 128) || null }); }
         cur = null;
         if (batch.length >= 500) pending.push(flush()); // le client pg sérialise les requêtes
       }
@@ -94,6 +100,7 @@ export async function importEpgSource(sourceId) {
     await new Promise((resolve, reject) => { parser.on('error', reject); parser.on('end', resolve); input.on('error', reject); input.pipe(parser); });
     await Promise.all(pending);
     await flush();
+    await replaceOldProgrammes(client, sourceId, lastOld);
     await client.query('UPDATE epg_sources SET last_fetch_at=now(), last_status=$2, channels_count=$3, programmes_count=$4 WHERE id=$1', [sourceId, 'ok', channels, programmes]);
     await client.query('COMMIT');
     sysLog('epg', `EPG "${src.name}" importé : ${channels} chaînes, ${programmes} programmes`);
@@ -130,7 +137,7 @@ export async function autoMapEpg({ threshold = 0.45, overwrite = false } = {}) {
 export function startEpgScheduler() {
   const tick = async () => {
     try {
-      await query(`DELETE FROM epg_programmes WHERE stop_at < now() - interval '2 days'`);
+      await query(`DELETE FROM epg_programmes WHERE stop_at < now() - ($1::int * interval '1 day')`, [await keepDays()]);
       const due = await many(`SELECT id FROM epg_sources WHERE enabled = true AND (last_fetch_at IS NULL OR last_fetch_at < now() - (refresh_hours || ' hours')::interval)`);
       for (const s of due) await importEpgSource(s.id);
     } catch (e) { console.error('[epg] scheduler', e.message); }

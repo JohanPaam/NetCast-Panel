@@ -2,6 +2,7 @@
 import { registerCrud } from '../lib/crud.js';
 import { one, many, query } from '../db/pool.js';
 import * as sm from '../services/streamManager.js';
+import { archiveServersFor, remoteArchive } from '../services/archiveIndex.js';
 import { parseM3u, createJob } from '../services/vodImport.js';
 import { audit, sysLog } from '../lib/logger.js';
 import { redis, cacheDelPattern } from '../lib/redis.js';
@@ -434,17 +435,6 @@ export default async function streamRoutes(app) {
   });
 
   /** Inventaire des enregistrements catch-up d'une chaîne : segments (local + serveurs qui la diffusent), plages continues, programmes EPG couverts */
-  const archiveServersFor = async (stream) => {
-    const ids = new Set();
-    if (stream.tv_archive_server_id) ids.add(Number(stream.tv_archive_server_id));
-    else { ids.add(config.serverId); for (const x of await sm.runningServers(stream.id).catch(() => [])) ids.add(Number(x)); }
-    return many('SELECT id, name, host, http_port, type FROM servers WHERE id = ANY($1)', [[...ids]]);
-  };
-  const remoteArchive = async (srv, id, method = 'GET', qs = '') => {
-    const url = `http://${srv.host}${srv.http_port === 80 ? '' : ':' + srv.http_port}/internal/archive/${id}?token=${sm.relayToken(id)}${qs}`;
-    const res = await undiciRequest(url, { method, headersTimeout: 8000, bodyTimeout: 20000 });
-    const txt = await res.body.text(); if (res.statusCode !== 200) throw new Error(`${srv.name || srv.id} : HTTP ${res.statusCode}`); return JSON.parse(txt);
-  };
   /** Qualité adaptative : qualités proposées par une source (bouton « Vérifier la source » de la fiche d'un stream) */
   app.post('/abr-check', { preHandler: permEdit }, async (req, reply) => {
     const { sourceRenditions, labelOf } = await import('../services/abr.js');

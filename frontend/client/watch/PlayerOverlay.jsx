@@ -8,7 +8,7 @@ import { useClient } from '../App.jsx';
 const S = STR.watch;
 const AUTO_NEXT_SECS = 8;
 
-export default function PlayerOverlay({ play, title, subtitle, startAt = 0, resumeKey, onClose, onNext, onPrev, onAudioChange }) {
+export default function PlayerOverlay({ play, title, subtitle, startAt = 0, resumeKey, onClose, onNext, onPrev, onAudioChange, noIntro = false }) {
   const { config } = useClient();
   const [countdown, setCountdown] = useState(null);
   useEffect(() => { document.body.style.overflow = 'hidden'; const h = (e) => { if (e.key === 'Escape' && !document.fullscreenElement) onClose(); }; window.addEventListener('keydown', h); return () => { document.body.style.overflow = ''; window.removeEventListener('keydown', h); }; }, [onClose]);
@@ -27,7 +27,7 @@ export default function PlayerOverlay({ play, title, subtitle, startAt = 0, resu
         <button type="button" className="ml-auto p-2 rounded-lg hover:bg-white/10" onClick={onClose} aria-label={S.close}><X size={20} /></button>
       </div>
       <div className="flex-1 min-h-0 relative">
-        <div className="absolute inset-0"><Player play={play} startAt={startAt} resumeKey={resumeKey} intro={config?.vod_intro || null} onAudioChange={onAudioChange} onEnded={ended} onNext={onNext} onPrev={onPrev} className="w-full h-full" /></div>
+        <div className="absolute inset-0"><Player play={play} startAt={startAt} resumeKey={resumeKey} intro={noIntro ? null : config?.vod_intro || null} onAudioChange={onAudioChange} onEnded={ended} onNext={onNext} onPrev={onPrev} className="w-full h-full" /></div>
         {countdown !== null && (
           <div className="absolute bottom-16 right-4 card p-3 flex items-center gap-3 shadow-2xl z-10">
             <span className="text-sm text-ink">{S.nextIn(countdown)}</span>

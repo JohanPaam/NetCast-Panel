@@ -18,6 +18,7 @@ const GuidePage = lazyRetry(() => import('./watch/GuidePage.jsx'));
 const VodGrid = lazyRetry(() => import('./watch/VodGrid.jsx'));
 const MovieDetail = lazyRetry(() => import('./watch/MovieDetail.jsx'));
 const SeriesDetail = lazyRetry(() => import('./watch/SeriesDetail.jsx'));
+const ReplayPage = lazyRetry(() => import('./watch/ReplayPage.jsx'));
 /** Garde-fou : une erreur de rendu affiche un message + bouton au lieu d'une page vide */
 class Boundary extends Component {
   constructor(p) { super(p); this.state = { err: null }; }
@@ -107,6 +108,8 @@ export default function App() {
               <Route path="movies/:id" element={<Lazy><MovieDetail /></Lazy>} />
               <Route path="series" element={<Lazy><VodGrid key="series" kind="series" /></Lazy>} />
               <Route path="series/:id" element={<Lazy><SeriesDetail /></Lazy>} />
+              <Route path="replay" element={<Lazy><ReplayPage /></Lazy>} />
+              <Route path="replay/:id" element={<Lazy><ReplayPage /></Lazy>} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

@@ -2,6 +2,7 @@
 //  player_api.php / get.php / xmltv.php — compatibilité Xtream Codes
 //  Consommé par IPTV Smarters, TiviMate, XCIPTV, GSE, etc.
 // ============================================================
+import { archiveHours } from '../lib/epgWindow.js';
 import { many, one } from '../db/pool.js';
 import { lineStats } from '../services/watchStats.js';
 const countLaunches = () => getSetting('vod_count_launches', true) !== false; // direct source servi via le panel (302) pour compter les lancements
@@ -71,7 +72,7 @@ export const catalog = {
   liveCategories: () => cacheGet('cat:live:categories', 60, () => many(`SELECT id, name, parent_id FROM categories WHERE type='live' ORDER BY sort_order, name`)),
   movieCategories: () => cacheGet('cat:movie:categories', 60, () => many(`SELECT id, name, parent_id FROM categories WHERE type='movie' ORDER BY sort_order, name`)),
   seriesCategories: () => cacheGet('cat:series:categories', 60, () => many(`SELECT id, name, parent_id FROM categories WHERE type='series' ORDER BY sort_order, name`)),
-  streams: () => cacheGet('cat:live:streams', 60, () => many(`SELECT id, name, logo, epg_channel_id, category_id, category_ids, tv_archive_duration, created_at, stream_order FROM streams WHERE enabled = true AND system_key IS NULL ORDER BY stream_order, id`)),
+  streams: () => cacheGet('cat:live:streams', 60, () => many(`SELECT id, name, logo, epg_channel_id, category_id, category_ids, tv_archive_duration, tv_archive_hours, created_at, stream_order FROM streams WHERE enabled = true AND system_key IS NULL ORDER BY stream_order, id`)),
   movies: () => cacheGet('cat:movies', 60, () => many(`SELECT id, name, poster, rating, category_id, category_ids, container, added_at, tmdb_id, direct_source, source, year, genre, plot, cast_list, director, trailer, duration_secs FROM movies WHERE enabled = true ORDER BY added_at DESC NULLS LAST, id DESC`)),
   series: () => cacheGet('cat:series', 60, () => many(`SELECT id, name, poster, backdrop, plot, cast_list, director, genre, release_date, year, rating, category_id, category_ids, updated_at, last_episode_at, tmdb_id FROM series WHERE enabled = true ORDER BY COALESCE(last_episode_at, updated_at) DESC NULLS LAST, id DESC`)),
 };
@@ -387,7 +388,9 @@ export default async function playerApiRoutes(app) {
     const build = async () => {
       const out = [`<?xml version="1.0" encoding="UTF-8"?>`, `<tv generator-info-name="NetCast">`];
       for (const s of streams) out.push(`<channel id="${escXml(s.epg_channel_id)}"><display-name>${escXml(s.name)}</display-name>${s.logo ? `<icon src="${escXml(s.logo)}"/>` : ''}</channel>`);
-      const progs = await many(`SELECT channel_id, start_at, stop_at, title, description, lang, category FROM epg_programmes WHERE channel_id = ANY($1) AND stop_at > now() - interval '12 hours' AND start_at < now() + interval '7 days' ORDER BY channel_id, start_at`, [channelIds]);
+      // 3.16.0 — programmes passés : sur la durée de catch-up de chaque chaîne (12 h au minimum), au lieu de 12 h pour toutes
+      const past = new Map(); for (const s of streams) past.set(s.epg_channel_id, Math.max(past.get(s.epg_channel_id) || 12, archiveHours(s)));
+      const progs = await many(`SELECT p.channel_id, p.start_at, p.stop_at, p.title, p.description, p.lang, p.category FROM epg_programmes p JOIN unnest($1::text[], $2::int[]) AS c(channel_id, hours) ON c.channel_id = p.channel_id WHERE p.stop_at > now() - (c.hours * interval '1 hour') AND p.start_at < now() + interval '7 days' ORDER BY p.channel_id, p.start_at`, [[...past.keys()], [...past.values()]]);
       let n = 0;
       for (const p of progs) {
         if (++n % 5000 === 0) await new Promise(setImmediate); // rend la main aux autres requêtes pendant la construction

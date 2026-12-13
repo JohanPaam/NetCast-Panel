@@ -1,6 +1,6 @@
 {
   "name": "iptv-panel-backend",
-  "version": "3.15.0",
+  "version": "3.16.0",
   "description": "IPTV Panel — API, Xtream-compatible player API and streaming engine",
   "type": "module",
   "main": "src/server.js",
@@ -40,5 +40,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
   }
 }
