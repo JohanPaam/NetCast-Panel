@@ -68,7 +68,7 @@ async function conns(lineId) {
 async function main() {
   log(`=== redémarrage sans coupure — ${WORKERS} worker(s) ===`);
   sh(`sudo systemctl stop ${UNIT}.socket ${UNIT}.service 2>/dev/null; pkill -9 -u ${USER} -f '[s]rc/server.js'; pkill -9 -u ${USER} -f '${WORK}/data/hls'; sleep 1; true`, { ok: true });
-  fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); // un FFmpeg de l'essai précédent peut encore écrire fs.mkdirSync(path.join(WORK, 'data', 'hls'), { recursive: true });
+  fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); /* un FFmpeg de l'essai précédent peut encore écrire */ fs.mkdirSync(path.join(WORK, 'data', 'hls'), { recursive: true });
   await new Promise((r) => source.listen(SRC_PORT, '127.0.0.1', r));
 
   // base et Redis vides
