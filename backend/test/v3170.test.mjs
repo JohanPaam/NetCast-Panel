@@ -41,7 +41,9 @@ test('un lecteur en cours continue de recevoir ; arrêt au dernier lecteur parti
   assert.equal(sockets.size, 1, 'la connexion inactive est fermée');
   assert.equal(ended, null, 'pas d\'arrêt tant qu\'un lecteur est là');
   await assert.rejects(new Promise((res, rej) => http.get({ port, host: '127.0.0.1', path: '/x', agent: false }, res).on('error', rej)), 'plus aucune nouvelle connexion acceptée');
-  r1.req.destroy(); await sleep(300);
+  r1.req.destroy(); await sleep(150);
+  assert.equal(ended, null, 'délai de grâce : les relais ferment d\'abord leur fiche de connexion');
+  await sleep(500);
   assert.deepEqual(ended, { reason: 'dernier lecteur parti', cut: 0 });
   agent.destroy();
 });
