@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
 
 jobs:
   tests:
@@ -25,3 +25,35 @@ jobs:
         run: |
           npm ci
           for t in test/*.test.mjs; do node --test "$t"; done
+
+  # 3.17.0 — redémarrage sans coupure des lecteurs : essai réel avec systemd, PostgreSQL, Redis et FFmpeg
+  relais:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: Dépendances
+        working-directory: backend
+        run: npm ci
+      - name: Redémarrage sans coupure — 1 worker (serveur à 1 cœur)
+        working-directory: backend
+        run: node test/relais/run.mjs 1
+      - name: Redémarrage sans coupure — 2 workers (cluster)
+        working-directory: backend
+        run: node test/relais/run.mjs 2

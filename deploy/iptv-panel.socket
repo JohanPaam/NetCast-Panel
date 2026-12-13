@@ -1,0 +1,15 @@
+[Unit]
+Description=IPTV Panel — socket d'écoute pour nginx
+# Tenu par systemd et transmis au service (descripteur 3) : pendant un redémarrage du service, les requêtes de nginx
+# attendent dans la file du socket au lieu de recevoir une erreur.
+# Attention : tant que ce socket est actif, une requête relance le service s'il est arrêté.
+# Pour arrêter vraiment le panel :  systemctl stop iptv-panel.socket iptv-panel
+
+[Socket]
+ListenStream=/run/iptv-panel/api.sock
+SocketMode=0666
+DirectoryMode=0755
+Backlog=4096
+
+[Install]
+WantedBy=sockets.target

@@ -5,3 +5,4 @@ backend/.env
 frontend/dist
 frontend/dist-client
 *.rdb
+.relais-test

@@ -16,6 +16,7 @@
 #    iptv-panel-helper revoke-edge <ip>
 #    iptv-panel-helper archive-mount | archive-umount | archive-status | archive-dir <chemin>  -> stockage des replays : SFTP distant par clé SSH (sshfs, service iptv-archive-sftp) ou dossier local
 #    iptv-panel-helper panel-update <vX.Y.Z>             -> (main) met le panel à jour vers cette release GitHub (page Versions) ; jeton éventuel sur l'entrée standard
+#    iptv-panel-helper units                             -> installe les unités systemd du panel (service + socket) ; rien n'est redémarré
 #    iptv-panel-helper nginx-reload
 #    iptv-panel-helper status
 # ============================================================================
@@ -108,7 +109,7 @@ case "$cmd" in
     ;;
   retire-main)
     # ancien main remplacé : arrêt + désactivation du panel dans 5 s (les flux FFmpeg sont coupés aussi : ils tournent désormais sur le nouveau main)
-    nohup bash -c 'sleep 5; systemctl disable --now iptv-panel' >/dev/null 2>&1 &
+    nohup bash -c 'sleep 5; systemctl disable --now iptv-panel.socket iptv-panel; pkill -u iptv -f "src/server.js"' >/dev/null 2>&1 &
     echo "retire-main : ce panel s'arrête dans 5 s"
     ;;
   acme-setup)
@@ -431,6 +432,9 @@ PY
       OK=0; for U in "$MAIN" "$MAIN3" "$MAIN2"; do [[ -n "$U" ]] || continue; if curl -fsSL --max-time 300 -H "Authorization: Bearer $TOKEN" "$U/api/agent/package.tgz" -o "$TMP/pkg.tgz"; then echo "paquet téléchargé depuis $U"; OK=1; break; else echo "échec depuis $U"; fi; done
       if [[ $OK != 1 ]]; then echo "téléchargement impossible (MAIN_URL=$MAIN, direct=$MAIN3, public=$MAIN2)"; rm -rf "$TMP"; exit 1; fi
       tar xzf "$TMP/pkg.tgz" -C "$TMP" && rm -f "$TMP/pkg.tgz"
+      # 3.17.0 — copie de la version en place : restaurée si la nouvelle ne démarre pas
+      RB="$APP/.rollback"; mkdir -p "$RB"; if rsync -a --delete --exclude .env --exclude .env.edge "$APP/backend/" "$RB/backend/"; then HAVE_RB=1; else HAVE_RB=0; echo "copie de la version en place impossible : pas de retour automatique"; fi
+      rollback() { [[ $HAVE_RB == 1 && -d "$RB/backend/src" ]] || return 1; echo "==== retour à la version précédente"; rsync -a --delete --exclude .env --exclude .env.edge "$RB/backend/" "$APP/backend/" && chown -R iptv:iptv "$APP/backend"; }
       rsync -a --delete --exclude node_modules --exclude .env --exclude .env.edge "$TMP/backend/" "$APP/backend/"
       [[ -d "$TMP/frontend/dist" ]] && { mkdir -p "$APP/frontend"; rsync -a --delete "$TMP/frontend/dist/" "$APP/frontend/dist/"; }
       cp -f "$TMP/install.sh" "$APP/install.sh" 2>/dev/null || true
@@ -440,11 +444,21 @@ PY
       FREE=$(df -m "$APP" | awk 'NR==2 {print $4}'); if [[ "$FREE" -lt 1024 ]]; then echo "disque faible (${FREE} Mo) : nettoyage"; /usr/local/sbin/iptv-panel-helper disk-clean; fi
       SIG=$( { node -e 'const p=require(process.argv[1]);console.log(JSON.stringify([p.dependencies,p.optionalDependencies]))' "$APP/backend/package.json" 2>/dev/null; cat "$APP/backend/package-lock.json" 2>/dev/null | grep -v '"version": "1\.' ; } | sha256sum | cut -c1-16)
       if [[ -d "$APP/backend/node_modules" && "$(cat "$APP/backend/.deps_sig" 2>/dev/null)" == "$SIG" ]]; then echo "dépendances inchangées"; else
-        (cd "$APP/backend" && sudo -u iptv npm install --omit=dev --no-audit --no-fund --loglevel=error) || { echo "npm install a échoué"; exit 1; }
+        (cd "$APP/backend" && sudo -u iptv npm install --omit=dev --no-audit --no-fund --loglevel=error) || { echo "npm install a échoué"; rollback || true; exit 1; }
         echo "$SIG" >"$APP/backend/.deps_sig"; chown iptv:iptv "$APP/backend/.deps_sig"; fi
+      "$0" units || true
       systemctl restart iptv-panel
       for i in $(seq 1 45); do curl -fsS --max-time 3 http://127.0.0.1:3000/health >/dev/null 2>&1 && break; sleep 1; done
-      curl -fsS http://127.0.0.1:3000/health && echo " -> OK" || { echo "service KO après mise à jour :"; journalctl -u iptv-panel -n 30 --no-pager; exit 1; }
+      if curl -fsS http://127.0.0.1:3000/health; then echo " -> OK"; else
+        echo "service KO après mise à jour :"; journalctl -u iptv-panel -n 30 --no-pager
+        # les lecteurs en cours restent servis par les workers de l'ancienne version ; on remet son code pour les nouvelles connexions
+        if rollback; then
+          systemctl restart iptv-panel
+          for i in $(seq 1 45); do curl -fsS --max-time 3 http://127.0.0.1:3000/health >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3000/health && echo " -> version précédente remise en service" || echo "la version précédente ne répond pas non plus"
+        fi
+        exit 1
+      fi
     } >>"$LOG" 2>&1
     echo "self-update OK (journal : $LOG)"
     ;;
@@ -612,6 +626,15 @@ UNITEOF
     bash "$TMP/$UPD_ROOT/install.sh" --update >>"$LOG" 2>&1 || fail "install.sh --update a échoué (voir le journal)"
     step=done; upd_state "$v" done ok ""
     echo "✔ $(date -Is) mise à jour $v terminée" >>"$LOG"
+    ;;
+  units)
+    # 3.17.0 — unités systemd du panel : le service et le socket de nginx tenu par systemd. Ne démarre ni n'arrête rien :
+    # le socket est pris en compte au prochain redémarrage du service (Wants=iptv-panel.socket).
+    D=/opt/iptv-panel/deploy; ch=0
+    for u in iptv-panel.service iptv-panel.socket; do [[ -f "$D/$u" ]] || continue; cmp -s "$D/$u" "/etc/systemd/system/$u" || { install -m 0644 "$D/$u" "/etc/systemd/system/$u"; ch=1; }; done
+    [[ $ch == 1 ]] && systemctl daemon-reload
+    systemctl enable iptv-panel.service iptv-panel.socket >/dev/null 2>&1 || true
+    echo "units OK (modifiées : $ch)"
     ;;
   nginx-reload) nginx_apply; echo "reload OK" ;;
   status)

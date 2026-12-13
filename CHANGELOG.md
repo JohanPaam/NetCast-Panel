@@ -1,5 +1,32 @@
 # Historique des versions — NetCast
 
+## [3.17.0] — 2026-12-13 — Mise à jour et redémarrage d'un serveur sans couper les lecteurs
+
+### Le problème
+Mettre à jour ou redémarrer un serveur coupait tous les lecteurs en cours sur ce serveur : en .ts, le flux s'arrêtait et le lecteur devait se reconnecter ; en .m3u8, il recevait des erreurs pendant quelques secondes. Les flux FFmpeg, eux, n'étaient pas coupés. Ce défaut existait déjà dans les versions précédentes ; il se voyait surtout sur les edges, qui portent les lecteurs.
+
+### Ce qui change
+- **Les lecteurs en cours ne sont plus coupés.** Au redémarrage, l'ancienne version finit de servir les lecteurs déjà connectés (direct .ts, replay, films) pendant que la nouvelle prend les nouvelles connexions et pilote les flux. L'ancienne s'arrête seule quand son dernier lecteur est parti.
+- **Les nouvelles demandes attendent au lieu d'échouer.** Pendant les quelques secondes de bascule, les requêtes (playlists .m3u8, segments, nouvelles lectures) patientent puis sont servies par la nouvelle version.
+- **Durée maximale : 2 heures.** Passé ce délai, l'ancienne version coupe les lecteurs qui lui restent. Réglable dans Système → Streaming, « Redémarrage : durée maximale de fin de service de l'ancienne version ».
+- **Le comptage reste juste** pendant la cohabitation : pas de connexion en double, la limite par line est respectée, et « Couper connexions » atteint aussi les lecteurs tenus par l'ancienne version (sous 10 secondes).
+- **Un seul FFmpeg par chaîne**, comme avant : seule la nouvelle version pilote les flux, elle reprend ceux qui tournent sans les relancer.
+- **Serveurs à 1 cœur** : le panel tourne maintenant en deux processus (moteur + service des lecteurs), comme sur les serveurs plus gros. Il utilise un peu plus de mémoire.
+- **Edges : retour automatique.** Si la nouvelle version ne démarre pas sur un edge, les lecteurs en cours restent servis, la version précédente est remise en place et le main l'indique dans Logs (« en ligne mais toujours en v… »). Sur le main, pas de retour automatique : la base a pu être modifiée.
+- Vaut pour une mise à jour depuis le panel, par la ligne de commande, et pour « Redémarrer le service ».
+
+### À savoir
+- **Cette mise à jour-ci coupe encore les lecteurs une dernière fois** : la version en place ne sait pas passer le relais. Faites-la en heure creuse.
+- **Edges : protection complète après deux redémarrages.** À la mise à jour suivante, les lecteurs .ts ne sont plus coupés, mais les nouvelles demandes peuvent encore échouer pendant 2 à 3 secondes. Ensuite, plus rien.
+- **Arrêter vraiment le panel** demande maintenant deux noms : `systemctl stop iptv-panel.socket iptv-panel`. Avec `systemctl stop iptv-panel` seul, la première requête le relance.
+- Pendant la cohabitation, le serveur fait tourner deux versions à la fois : la mémoire utilisée par le panel peut doubler pendant 2 heures au plus.
+- Les fenêtres du panel ouvertes se reconnectent seules après un redémarrage (le canal temps réel est coupé, pas les lecteurs).
+- Non couvert : les films et séries lus dans le lecteur web de l'espace client quand ils passent par une conversion à la volée ; ils sont encore interrompus par un redémarrage.
+- Sur le main, quand la mise à jour contient une migration de base, le panel est arrêté pendant la migration : les nouvelles demandes échouent pendant ce temps, les lecteurs en cours restent servis.
+
+### Mise à jour
+Main, puis edges, **en heure creuse** (dernière coupure des lecteurs). Aucune migration de base.
+
 ## [3.16.0] — 2026-12-13 — Replay sur toute la durée du catch-up, rubrique Replay et sous-titres du lecteur web
 
 ### Replay limité à 2 jours alors que la chaîne garde 5 jours

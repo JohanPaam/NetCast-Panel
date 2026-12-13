@@ -28,6 +28,8 @@ import { clearLocalAuthCache } from './services/lineAuth.js';
 import { loadSettings, getSetting, roleDomains } from './lib/settings.js';
 import { initGeoIp } from './lib/geoip.js';
 import { sysLog } from './lib/logger.js';
+import { trackSockets, startDrain } from './lib/drain.js';
+import { setOrphan } from './lib/rpc.js';
 import securityPlugin from './plugins/security.js';
 import { registerDomainRedirect } from './services/domainRedirect.js';
 import authPlugin, { ROLE_LEVEL } from './plugins/auth.js';
@@ -102,11 +104,17 @@ if (['change-me-in-.env', 'CHANGE_ME', ''].includes(String(config.jwt.secret)) |
 }
 
 let shuttingDown = false; let unixServer = null;
+// 3.17.0 — redémarrage sans coupure des lecteurs :
+//  - le socket Unix de nginx est tenu par systemd (iptv-panel.socket) et reçu ici en descripteur 3 : pendant le redémarrage,
+//    les requêtes attendent dans sa file au lieu d'être refusées ;
+//  - les workers de l'ancienne version finissent de servir leurs lecteurs (fin de service, lib/drain.js).
+const listenFd = config.apiSocket && Number(process.env.LISTEN_FDS) >= 1 ? 3 : null;
+const liveSockets = new Set(); let draining = false;
 // ---- Rôle (mode cluster) ----
 //  single   : un seul processus (machine à 1 cœur, ou CLUSTER_WORKERS=0)
 //  primary  : processus principal du cluster — moteur de flux (FFmpeg), tâches planifiées, commandes Redis ; pas d'HTTP
 //  worker   : API HTTP + WebSocket ; les actions sur les flux passent par RPC vers le principal
-const wantedWorkers = (() => { const v = String(config.workers ?? 'auto'); if (v === 'auto') return os.cpus().length >= 2 ? Math.max(1, Math.min(os.cpus().length - 1, 8)) : 0; /* edges aussi : l'API (segments HLS, relais TS) sort du processus FFmpeg */ return Math.max(0, Math.min(Number(v) || 0, 32)); })();
+const wantedWorkers = (() => { const v = String(config.workers ?? 'auto'); if (v === 'auto') return os.cpus().length >= 2 ? Math.max(1, Math.min(os.cpus().length - 1, 8)) : 1; /* 3.17.0 : 1 worker même sur 1 cœur — les lecteurs ne sont jamais dans le processus principal, il redémarre sans les couper ; edges aussi : l'API (segments HLS, relais TS) sort du processus FFmpeg */ return Math.max(0, Math.min(Number(v) || 0, 32)); })();
 const ROLE = cluster.isWorker ? 'worker' : wantedWorkers > 0 ? 'primary' : 'single';
 const ownsStreams = ROLE !== 'worker';   // possède les FFmpeg + tâches de fond
 const servesHttp = ROLE !== 'primary';   // écoute HTTP
@@ -127,6 +135,9 @@ if (ROLE === 'primary') {
   setRpcGate(new Promise((r) => { primaryReady = r; })); serveRpc();
   cluster.on('exit', (w, code, sig) => {
     if (shuttingDown) return;
+    // socket tenu par systemd : Node ferme le descripteur 3 de ce processus quand son dernier worker disparaît ; un nouveau worker
+    // ne pourrait plus écouter dessus → redémarrage du service (les FFmpeg sont adoptés, comme à une mise à jour)
+    if (listenFd != null && !Object.keys(cluster.workers || {}).length) { shuttingDown = true; app.log.error(`worker ${w.id} terminé (${sig || code}) : c'était le dernier, redémarrage du service`); setTimeout(() => process.exit(1), 200); return; }
     app.log.warn(`worker ${w.id} terminé (${sig || code}) : relance dans 1 s`);
     setTimeout(() => { if (!shuttingDown) cluster.fork(); }, 1000);
   });
@@ -169,6 +180,7 @@ registerEdgeProxy(app);
 await app.register(authPlugin);
 
 // réponses API jamais mises en cache (navigateur, Cloudflare « cache everything »…) : une liste rafraîchie doit toujours être à jour
+app.addHook('onSend', async (req, reply) => { if (draining) reply.header('connection', 'close'); }); // fin de service : nginx ne réutilise pas cette connexion
 app.addHook('onSend', async (req, reply) => { if ((req.url.startsWith('/api/') || req.url.startsWith('/client/api/')) && !reply.getHeader('cache-control')) reply.header('Cache-Control', 'no-store'); });
 // Revendeurs / sous-revendeurs : jamais d'adresse IP des utilisateurs dans les réponses API (connexions, lines, activité, logs…)
 const IP_KEYS = new Set(['ip', 'last_ip', 'client_ip', 'remote_ip', 'issued_ip', 'bound_ip', 'ips', 'ip_list', 'ip_addresses', 'x_forwarded_for', 'peer_ip', 'user_ip', 'source_ip']);
@@ -381,7 +393,7 @@ app.get('/health', async () => ({ ok: true, server_id: config.serverId, edge: co
 
 // socket Unix nginx : dossier + socket périmé nettoyés par le processus principal / unique avant toute écoute (les workers
 // obtiennent le handle du principal ; il ne doit pas rester de fichier d'une instance précédente)
-if (config.apiSocket && !cluster.isWorker) { try { fs.mkdirSync(path.dirname(config.apiSocket), { recursive: true }); } catch {} try { fs.unlinkSync(config.apiSocket); } catch {} }
+if (config.apiSocket && !cluster.isWorker && listenFd == null) { try { fs.mkdirSync(path.dirname(config.apiSocket), { recursive: true }); } catch {} try { fs.unlinkSync(config.apiSocket); } catch {} }
 
 // ---- Profil CPU (Diagnostic) : dans ce processus, ou dans un worker API via IPC ----
 const profileWaiters = new Map();
@@ -455,6 +467,7 @@ if (ownsStreams) {
 // ---- Démarrage ----
 try {
   if (servesHttp) {
+    trackSockets(app.server, liveSockets); // avant l'écoute : une connexion peut arriver dès l'ouverture
     await app.listen({ port: config.port, host: config.host }); bootStep(ROLE === 'worker' ? `worker ${cluster.worker.id} en écoute` : 'API en écoute');
     // Socket Unix pour nginx (deploy/nginx.conf : upstream unix:/run/iptv-panel/api.sock, repli 127.0.0.1:3000) : évite la pile
     // TCP loopback entre nginx et Node — à 2 Gbit/s de relais TS, c'est une part importante du CPU « système » des workers.
@@ -464,8 +477,11 @@ try {
         const http = await import('node:http');
         const srv2 = http.createServer({ keepAliveTimeout: 65000 }, (req, res) => app.routing(req, res));
         srv2.on('clientError', (e, sock) => { try { sock.destroy(); } catch {} });
-        await new Promise((res, rej) => { srv2.once('error', rej); srv2.listen(config.apiSocket, () => { srv2.off('error', rej); res(); }); });
-        try { fs.chmodSync(config.apiSocket, 0o666); } catch {}
+        trackSockets(srv2, liveSockets); // avant l'écoute : les requêtes qui attendaient dans le socket de systemd arrivent dès l'ouverture
+        const listenOn = (target) => new Promise((res, rej) => { srv2.once('error', rej); srv2.listen(target, () => { srv2.off('error', rej); res(); }); });
+        let onFd = listenFd != null;
+        if (onFd) { try { await listenOn({ fd: listenFd, backlog: 4096 }); } catch (e) { onFd = false; app.log.error(`socket tenu par systemd inutilisable (${e.message}) : écoute directe sur ${config.apiSocket}`); try { fs.unlinkSync(config.apiSocket); } catch {} } }
+        if (!onFd) { await listenOn(config.apiSocket); try { fs.chmodSync(config.apiSocket, 0o666); } catch {} }
         unixServer = srv2; bootStep(`API en écoute sur ${config.apiSocket}`);
       } catch (e) { app.log.warn(`socket Unix ${config.apiSocket} indisponible (${e.message}) : nginx utilisera 127.0.0.1:${config.port}`); }
     }
@@ -474,6 +490,7 @@ try {
   if (ownsStreams) {
     sysLog('system', `Serveur ${config.isEdge ? 'edge' : 'main'} #${config.serverId} démarré${ROLE === 'primary' ? ` (cluster : ${wantedWorkers} worker(s) API)` : ` sur ${config.host}:${config.port}`} (${Date.now() - bootT0} ms)`);
     await sm.bootPermanentStreams(); bootStep('flux permanents relancés / adoptés');
+    if (listenFd == null && config.apiSocket && fs.existsSync('/usr/local/sbin/iptv-panel-helper')) { const { execFile } = await import('node:child_process'); execFile('sudo', ['-n', '/usr/local/sbin/iptv-panel-helper', 'units'], { timeout: 30000 }, () => {}); }
     (config.isEdge ? loadOffairIds() : syncOffairStreams()).catch((e) => app.log.warn(e, 'offair sync'));
     if (config.isEdge) syncAllAds().catch(() => {}); else { startAdScheduler(); startMonitoring(); }
   }
@@ -514,15 +531,39 @@ const shutdown = async (sig) => {
   clearTimeout(hard);
   process.exit(0);
 };
-process.on('SIGTERM', () => shutdown('SIGTERM'));
+// ---- Fin de service d'un worker (3.17.0) ----
+// Le principal s'arrête (redémarrage, mise à jour, crash) : ce worker n'accepte plus rien, ferme WebSocket et connexions inactives,
+// mais garde ses lecteurs en cours (.ts, replay, films). Il s'arrête au dernier lecteur parti, ou après drain_max_minutes (2 h).
+// La nouvelle version tourne à côté : elle pilote les FFmpeg et prend les nouvelles connexions. Les fiches de connexion, la limite
+// par line et « Couper connexions » passent par Redis, que ce worker continue d'utiliser.
+const drain = (why) => {
+  if (draining) { if (why === 'SIGTERM') process.exit(0); return; } // second SIGTERM : arrêt immédiat
+  draining = true; shuttingDown = true; setOrphan();
+  const maxMin = Math.max(1, Number(getSetting('drain_max_minutes', 120)) || 120);
+  const meta = { server_id: config.serverId };
+  startDrain({
+    servers: [app.server, unixServer].filter(Boolean), sockets: liveSockets, maxMs: maxMin * 60_000,
+    closeExtra: () => { for (const c of app.websocketServer?.clients || []) { try { c.terminate(); } catch {} } },
+    log: (n) => sysLog('server', `Redémarrage : ${n} lecteur(s) en cours restent servis par l'ancienne version (worker ${cluster.worker.id}, ${maxMin} min au plus)`, { meta }),
+    exit: async (reason, cut) => {
+      if (cut) await Promise.race([sysLog('server', `Ancienne version (worker ${cluster.worker.id}) : ${reason}, ${cut} lecteur(s) coupé(s)`, { level: 'warn', meta }), new Promise((r) => setTimeout(r, 1000))]).catch(() => {});
+      process.exit(0);
+    },
+  });
+};
+if (ROLE === 'worker') {
+  try { cluster.worker.exitedAfterDisconnect = true; } catch {} // sans cela, Node arrête le worker dès que son principal disparaît
+  process.on('error', () => {}); // canal IPC fermé : un envoi au principal disparu ne doit pas arrêter ce worker
+  process.on('disconnect', () => (process.env.STOP_STREAMS === 'true' ? process.exit(0) : drain('disconnect')));
+}
+process.on('SIGTERM', () => (ROLE === 'worker' && process.env.STOP_STREAMS !== 'true' ? drain('SIGTERM') : shutdown('SIGTERM')));
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('unhandledRejection', (e) => app.log.error({ err: e }, 'unhandledRejection'));
 // exception non rattrapée : on la journalise, on arrête proprement les workers (sinon ils survivent au principal, orphelins,
 // en gardant des connexions PostgreSQL) et systemd relance le service
 process.on('uncaughtException', (e) => {
   try { app.log.fatal({ err: e }, 'uncaughtException'); } catch {}
+  if (draining) return; // worker en fin de service : il garde ses lecteurs
   if (ROLE === 'primary') for (const w of Object.values(cluster.workers || {})) { try { w.process.kill('SIGTERM'); } catch {} }
   setTimeout(() => process.exit(1), 300).unref();
 });
-// worker dont le principal a disparu (crash / SIGKILL) : on s'arrête, le nouveau principal relance ses propres workers
-if (ROLE === 'worker') process.on('disconnect', () => { shuttingDown = true; setTimeout(() => process.exit(0), 200).unref(); });

@@ -10,7 +10,11 @@ export const stateMirror = new Map(); // worker : id -> localState (diffusé par
 const listeners = new Set();
 export const onState = (fn) => listeners.add(fn);
 
+// 3.17.0 — worker en fin de service (son principal est arrêté) : plus d'appel possible, plus d'état diffusé
+let orphan = false;
+export function setOrphan() { orphan = true; stateMirror.clear(); for (const p of pending.values()) { clearTimeout(p.t); p.reject(new Error('ancienne version en fin de service')); } pending.clear(); }
 export function rpc(method, args = [], timeoutMs = 90000) {
+  if (cluster.isWorker && (orphan || !process.connected)) return Promise.reject(new Error('ancienne version en fin de service'));
   if (!cluster.isWorker) { const h = handlers.get(method); if (!h) return Promise.reject(new Error(`rpc: ${method} inconnu`)); return Promise.resolve().then(() => h(...args)); }
   return new Promise((resolve, reject) => {
     const id = ++seq;

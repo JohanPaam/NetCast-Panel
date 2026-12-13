@@ -440,8 +440,10 @@ PY
 
 setup_systemd() {
   cp "$APP_DIR/deploy/iptv-panel.service" /etc/systemd/system/iptv-panel.service
+  # 3.17.0 — socket de nginx tenu par systemd : les requêtes attendent pendant un redémarrage du service
+  cp "$APP_DIR/deploy/iptv-panel.socket" /etc/systemd/system/iptv-panel.socket
   systemctl daemon-reload
-  systemctl enable iptv-panel >/dev/null
+  systemctl enable iptv-panel iptv-panel.socket >/dev/null 2>&1 || systemctl enable iptv-panel >/dev/null
   systemctl restart iptv-panel
   c_ok "Service systemd 'iptv-panel' démarré"
 }
@@ -630,7 +632,7 @@ case "$MODE" in
     if grep -q '^EDGE_MODE=true' "$APP_DIR/backend/.env" 2>/dev/null; then need_stop=0
     elif [[ ! -f "$APP_DIR/.pg_tuned" ]]; then need_stop=1
     elif ! migrations_up_to_date; then need_stop=1; fi
-    if [[ $need_stop == 1 ]]; then c_info "Arrêt du service pour les migrations (les flux FFmpeg continuent)…"; systemctl stop iptv-panel >/dev/null 2>&1 || true; fi
+    if [[ $need_stop == 1 ]]; then c_info "Arrêt du service pour les migrations (les flux FFmpeg continuent)…"; systemctl stop iptv-panel.socket iptv-panel >/dev/null 2>&1 || systemctl stop iptv-panel >/dev/null 2>&1 || true; fi
     setup_tmpfs
     if grep -q '^EDGE_MODE=true' "$APP_DIR/backend/.env" 2>/dev/null; then :; else setup_redis; if [[ $need_stop == 1 ]]; then run_migrations; else c_ok "Base à jour (aucune migration en attente)"; fi; tune_postgres; [[ -f "$APP_DIR/.pg_createdb" ]] || grant_createdb; fi
     c_info "Helper système…"; setup_helper; tune_system >/dev/null 2>&1 || true
@@ -672,7 +674,7 @@ case "$MODE" in
       done
       c_ok "secrets repris de l'ancien .env (ENCRYPTION_KEY, JWT_SECRET, PUBLIC_URL)"
     fi
-    systemctl stop iptv-panel >/dev/null 2>&1 || true
+    systemctl stop iptv-panel.socket iptv-panel >/dev/null 2>&1 || systemctl stop iptv-panel >/dev/null 2>&1 || true
     DB_URL=$(grep -E '^DATABASE_URL=' "$APP_DIR/backend/.env" | cut -d= -f2-)
     c_info "Import de $RESTORE_FILE dans PostgreSQL…"
     if [[ "$RESTORE_FILE" == *.gz ]]; then gunzip -c "$RESTORE_FILE" | psql -q -v ON_ERROR_STOP=0 "$DB_URL" >/dev/null 2>/tmp/iptv-restore.log
@@ -727,7 +729,7 @@ case "$MODE" in
     c_info "Copie des données (/var/lib/iptv-panel : VOD, archives, logos, site client — hls/ exclu)…"; t0=$SECONDS
     rsync -a --info=progress2 --exclude 'hls' --exclude 'hls/**' --exclude 'backups' -e "ssh $SSHC" "root@${OLD_MAIN}:/var/lib/iptv-panel/" "$DATA_DIR/" || c_warn "rsync incomplet (relancez la commande : la copie reprend là où elle s'est arrêtée)"
     chown -R "$APP_USER:$APP_USER" "$DATA_DIR"; c_ok "Données copiées ($(( SECONDS - t0 )) s)"
-    systemctl stop iptv-panel >/dev/null 2>&1 || true
+    systemctl stop iptv-panel.socket iptv-panel >/dev/null 2>&1 || systemctl stop iptv-panel >/dev/null 2>&1 || true
     if [[ $WAS_EDGE == 1 ]]; then
       c_info "Promotion de l'edge en main : PostgreSQL + Redis locaux…"
       MODE="main"; install_packages; setup_database; setup_redis
@@ -767,7 +769,7 @@ case "$MODE" in
     echo "      Puis Domaines → « Appliquer » (ou : sudo bash $APP_DIR/install.sh --apply-domains) pour générer les certificats SSL ici."
     echo "      Sans action, le renouvellement quotidien les re-demandera automatiquement dès que les DNS répondent."
     echo "   2. Serveurs : vérifiez que chaque edge est « en ligne » (sinon « Réparer l'accès »)."
-    echo "   3. Ancien main (${OLD_MAIN}) : quand tout est vérifié, arrêtez-le :  ssh root@${OLD_MAIN} systemctl disable --now iptv-panel"
+    echo "   3. Ancien main (${OLD_MAIN}) : quand tout est vérifié, arrêtez-le :  ssh root@${OLD_MAIN} systemctl disable --now iptv-panel.socket iptv-panel"
     echo "      (sauvegarde de sa base conservée ici : $tmp/db.sql.gz)"
     echo "=============================================================="
     ;;
@@ -801,9 +803,10 @@ case "$MODE" in
       DB_URL=$(grep -E '^DATABASE_URL=' "$APP_DIR/backend/.env" | cut -d= -f2- | tr -d '"'); out="/root/iptv-panel-derniere-sauvegarde-$(date +%Y%m%d-%H%M%S).sql.gz"
       pg_dump "$DB_URL" 2>/dev/null | gzip >"$out" && c_ok "Sauvegarde de la base avant suppression : $out" || { rm -f "$out"; c_warn "sauvegarde impossible (base déjà absente ?)"; }
     fi
+    systemctl disable --now iptv-panel.socket >/dev/null 2>&1 || true
     systemctl disable --now iptv-panel >/dev/null 2>&1 || true
-    pkill -u "$APP_USER" ffmpeg >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/iptv-panel.service; systemctl daemon-reload
+    pkill -u "$APP_USER" ffmpeg >/dev/null 2>&1 || true; pkill -u "$APP_USER" -f 'src/server.js' >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/iptv-panel.service /etc/systemd/system/iptv-panel.socket; systemctl daemon-reload
     rm -f /etc/nginx/sites-enabled/iptv-panel /etc/nginx/sites-available/iptv-panel /etc/nginx/sites-enabled/iptv-panel-proxy /etc/nginx/sites-available/iptv-panel-proxy \
           /etc/nginx/conf.d/iptv-panel-force-https.conf /etc/nginx/conf.d/iptv-cloudflare-realip.conf /etc/nginx/conf.d/iptv-proxy-buffers.conf /etc/nginx/snippets/iptv-trusted-proxies.conf
     rm -rf /var/www/iptv-acme
