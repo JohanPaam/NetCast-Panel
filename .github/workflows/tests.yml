@@ -51,6 +51,9 @@ jobs:
       - name: Dépendances
         working-directory: backend
         run: npm ci
+      - name: Sauvegarde — mot de passe hors des arguments, une seule à la fois, annulation
+        working-directory: backend
+        run: sudo apt-get install -y -qq postgresql-client >/dev/null && node test/relais/dump.mjs
       - name: Redémarrage sans coupure — 1 worker (serveur à 1 cœur)
         working-directory: backend
         run: node test/relais/run.mjs 1

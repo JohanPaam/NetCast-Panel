@@ -16,7 +16,7 @@ import { createDump } from './backup.js';
 const TOKEN_FILE = path.join(config.dataDir, 'update-token'); // jeton chiffré, hors des réglages : aucune route ne peut le renvoyer
 const STATE_FILE = '/var/lib/iptv-panel-update/state.json';   // écrits par l'assistant root, relus après le redémarrage du service
 const LOG_FILE = '/var/lib/iptv-panel-update/update.log';
-const RUN_KEY = 'update:run', LOCK_KEY = 'update:lock';
+const RUN_KEY = 'update:run', LOCK_KEY = 'update:lock', CTL_KEY = 'update:ctl'; // CTL : 'cancel' ou 'skip', demandé pendant la sauvegarde
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 
 // ---- Jeton GitHub (dépôt privé) ----
@@ -57,7 +57,7 @@ export async function updateStatus() {
   const update = mergeRun(run, readJson(STATE_FILE));
   if (update && update.status !== 'running') await redis.del(LOCK_KEY).catch(() => {});
   if (update && run.step === 'helper') update.log = logTail();
-  return { current: config.version, private: UPDATE_PRIVATE, token_set: UPDATE_PRIVATE ? tokenSet() : null, check: getSetting('update_check', null), newer: newerVersion(), update };
+  return { current: config.version, private: UPDATE_PRIVATE, token_set: UPDATE_PRIVATE ? tokenSet() : null, check: getSetting('update_check', null), newer: newerVersion(), update, backup_default: getSetting('update_backup', true) !== false };
 }
 /** Appelle l'assistant root : un seul argument, le numéro de version ; le jeton passe par l'entrée standard. */
 const launchHelper = (tag) => new Promise((resolve, reject) => {
@@ -69,21 +69,43 @@ const launchHelper = (tag) => new Promise((resolve, reject) => {
   p.stdin.on('error', () => {}); p.stdin.end(`${UPDATE_PRIVATE ? readToken() : ''}\n`);
 });
 /** Lance la mise à jour vers la dernière release (relue sur GitHub à l'instant : la version ne vient jamais de la requête). */
-export async function startUpdate(by) {
+/** Pendant la sauvegarde : 'cancel' arrête la mise à jour, 'skip' passe la sauvegarde. Lu par le processus qui sauvegarde (Redis). */
+export async function controlUpdate(action) {
+  const run = JSON.parse((await redis.get(RUN_KEY).catch(() => null)) || 'null');
+  if (!run || run.status !== 'running' || run.step !== 'backup') throw fail(409, 'Possible seulement pendant la sauvegarde de la base');
+  await redis.set(CTL_KEY, action === 'skip' ? 'skip' : 'cancel', 'EX', 600);
+  return { ok: true };
+}
+export async function startUpdate(by, { backup = true } = {}) {
   if (config.isEdge) throw fail(400, 'La mise à jour se lance depuis le main');
   const check = await checkNow();
   if (check.error) throw fail(502, check.error);
   if (!check.latest || cmpVersions(check.latest, config.version) <= 0) throw fail(409, 'Aucune version plus récente n\'est publiée');
   if (!(await redis.set(LOCK_KEY, '1', 'EX', 3600, 'NX'))) throw fail(409, 'Une mise à jour est déjà en cours');
-  const run = { version: check.latest, from: config.version, started: Date.now(), step: 'backup', status: 'running', error: null, backup: null, by };
+  await setSetting('update_backup', !!backup); await redis.del(CTL_KEY).catch(() => {}); // choix retenu pour la prochaine fois
+  const run = { version: check.latest, from: config.version, started: Date.now(), step: backup ? 'backup' : 'launch', status: 'running', error: null, backup: null, backup_skipped: !backup, beat: Date.now(), by };
   const save = () => redis.set(RUN_KEY, JSON.stringify(run), 'EX', 7 * 86400);
   await save();
   (async () => {
     try {
-      run.backup = (await createDump()).name; run.step = 'launch'; await save(); // sauvegarde de la base avant de toucher au code
+      if (backup) { // sauvegarde de la base avant de toucher au code ; elle peut être annulée ou passée depuis la page (CTL_KEY)
+        const ac = new AbortController(); let ctl = null;
+        const watch = setInterval(async () => { ctl = ctl || (await redis.get(CTL_KEY).catch(() => null)); if (ctl) ac.abort(); }, 1000);
+        try { run.backup = (await createDump({ signal: ac.signal, onProgress: (p) => { run.progress = p; run.beat = Date.now(); save().catch(() => {}); } })).name; }
+        catch (e) { ctl = ctl || (await redis.get(CTL_KEY).catch(() => null)); if (!ctl) throw new Error(`Sauvegarde de la base impossible : ${e.message}. Rien n'a été installé. Réessayez, ou décochez la sauvegarde.`); }
+        finally { clearInterval(watch); }
+        ctl = ctl || (await redis.get(CTL_KEY).catch(() => null)); await redis.del(CTL_KEY).catch(() => {});
+        if (ctl === 'cancel') {
+          Object.assign(run, { status: 'cancelled', progress: null }); await save(); await redis.del(LOCK_KEY).catch(() => {});
+          sysLog('system', `Mise à jour ${run.from} → ${run.version} annulée par l'utilisateur pendant la sauvegarde`, { level: 'warn' });
+          return;
+        }
+        if (!run.backup) run.backup_skipped = true;
+      }
+      run.progress = null; run.step = 'launch'; await save();
       await launchHelper(`v${run.version}`);
       run.step = 'helper'; await save();
-      sysLog('system', `Mise à jour ${run.from} → ${run.version} lancée par ${by} (sauvegarde ${run.backup})`, { level: 'warn' });
+      sysLog('system', `Mise à jour ${run.from} → ${run.version} lancée par ${by} (${run.backup ? `sauvegarde ${run.backup}` : 'sans sauvegarde de la base'})`, { level: 'warn' });
     } catch (e) {
       Object.assign(run, { status: 'failed', error: e.message }); await save().catch(() => {}); await redis.del(LOCK_KEY).catch(() => {});
       sysLog('system', `Mise à jour ${run.from} → ${run.version} : ${e.message}`, { level: 'error' });

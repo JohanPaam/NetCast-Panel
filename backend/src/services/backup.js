@@ -15,6 +15,7 @@ import { getSetting, setSetting, loadSettings } from '../lib/settings.js';
 import { encrypt, decrypt } from '../lib/crypto.js';
 import { sysLog } from '../lib/logger.js';
 import { redis, cacheDelPattern } from '../lib/redis.js';
+import { pgConn } from '../lib/pgconn.js';
 import { migrate } from '../db/migrate.js';
 
 export const backupDir = () => path.join(config.dataDir, 'backups');
@@ -31,8 +32,19 @@ const RATE_MIN = 128 * 1024, RATE_MAX = 32 * 1024 * 1024, RATE_START = 1024 * 10
 const procTicks = (pid) => { try { const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); const f = raw.slice(raw.lastIndexOf(')') + 2).split(' '); return Number(f[11]) + Number(f[12]); } catch { return 0; } };
 /** Nouveau débit d'après le CPU mesuré : proportionnel, au plus ÷2 ou ×1,5 par mesure, borné */
 export const nextBackupRate = (rate, cpu, target) => Math.max(RATE_MIN, Math.min(RATE_MAX, Math.round(rate * Math.max(0.5, Math.min(1.5, target / Math.max(cpu, 1))))));
-/** Crée un dump gzip et retourne { file, size } */
-export function createDump() {
+// 3.18.0 — une seule sauvegarde à la fois, tous processus confondus (sauvegarde planifiée dans le processus principal, sauvegarde
+// manuelle, téléchargement et sauvegarde avant mise à jour dans les workers) : deux pg_dump en parallèle se ralentissaient l'un l'autre.
+const DUMP_LOCK = 'backup:dump:lock';
+/** Crée un dump gzip et retourne { file, name, size }. `signal` : annulation ; `onProgress({ bytes, seconds })` : chaque seconde. */
+export async function createDump(opts = {}) {
+  const me = `${process.pid}:${Date.now()}`;
+  const got = await redis.set(DUMP_LOCK, me, 'EX', 120, 'NX').catch(() => 'OK'); // Redis injoignable : la sauvegarde n'est pas bloquée
+  if (!got) throw Object.assign(new Error('Une sauvegarde de la base est déjà en cours'), { busy: true, statusCode: 409 });
+  const beat = setInterval(() => redis.expire(DUMP_LOCK, 120).catch(() => {}), 30000);
+  try { return await dumpOnce(opts); }
+  finally { clearInterval(beat); await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end return 0", 1, DUMP_LOCK, me).catch(() => {}); }
+}
+function dumpOnce({ signal = null, onProgress = null } = {}) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(backupDir(), { recursive: true });
     const name = `iptv-panel-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.sql.gz`;
@@ -46,7 +58,8 @@ export function createDump() {
     //  1. les données qui se régénèrent seules ne sont plus sauvegardées (les tables, elles, le sont) : programmes EPG (réimportés au
     //     prochain import) et historique des courbes serveurs. C'est l'essentiel du volume.
     //  2. le débit envoyé à gzip est plafonné et asservi au CPU réellement consommé (voir nextBackupRate ci-dessus).
-    const dump = spawn('nice', ['-n', '19', 'pg_dump', '--no-owner', '--no-privileges', '--clean', '--if-exists', ...BACKUP_SKIP_DATA.map((t) => `--exclude-table-data=${t}`), '--dbname', config.db.connectionString], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const pg = pgConn(config.db.connectionString); // mot de passe dans l'environnement du processus, pas dans ses arguments
+    const dump = spawn('nice', ['-n', '19', 'pg_dump', '--no-owner', '--no-privileges', '--clean', '--if-exists', ...BACKUP_SKIP_DATA.map((t) => `--exclude-table-data=${t}`), '--dbname', pg.dbname], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...pg.env } });
     const gz = spawn('nice', ['-n', '19', 'gzip', '-1'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let err = '';
     dump.stderr.on('data', (d) => (err += d));
@@ -60,7 +73,12 @@ export function createDump() {
       if (lastTicks != null && ticks >= lastTicks) { rate = nextBackupRate(rate, ((ticks - lastTicks) / ((now - lastAt) / 1000)), target); t0 = now; sent = 0; } // ticks = centièmes de seconde CPU → ticks/s = % d'un cœur
       lastTicks = ticks; lastAt = now;
     }, 2000);
-    const stopCtl = () => clearInterval(ctl);
+    const started = Date.now(); let failed = false;
+    const prog = onProgress ? setInterval(() => { try { onProgress({ bytes: out.bytesWritten, seconds: Math.round((Date.now() - started) / 1000) }); } catch {} }, 1000) : null;
+    const stopCtl = () => { clearInterval(ctl); clearInterval(prog); };
+    // annulation (page Versions) : pg_dump et gzip arrêtés, fichier partiel supprimé
+    let cut = false; const abort = () => { cut = true; try { dump.kill('SIGTERM'); } catch {} try { gz.kill('SIGTERM'); } catch {} };
+    if (signal) { if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true }); }
     dump.stdout.on('data', (chunk) => {
       const ok = gz.stdin.write(chunk); sent += chunk.length;
       let wait = t0 + (sent / rate) * 1000 - Date.now();
@@ -74,8 +92,8 @@ export function createDump() {
     gz.stdin.on('error', () => {}); // gzip tué après un échec de pg_dump : l'erreur utile est celle de pg_dump
     gz.stdout.pipe(out);
     dump.on('error', (e) => { stopCtl(); reject(new Error('pg_dump introuvable : ' + e.message)); });
-    dump.on('exit', (code) => { stopCtl(); if (code !== 0) { gz.kill(); reject(new Error(`pg_dump code ${code} : ${err.slice(-300)}`)); } });
-    out.on('finish', () => { try { resolve({ file, name, size: fs.statSync(file).size }); } catch (e) { reject(e); } });
+    dump.on('exit', (code) => { stopCtl(); if (code !== 0) { failed = true; gz.kill(); fs.rm(file, { force: true }, () => {}); reject(new Error(cut ? 'Sauvegarde annulée' : `pg_dump code ${code} : ${err.slice(-300)}`)); } });
+    out.on('finish', () => { if (failed || cut) { fs.rm(file, { force: true }, () => {}); return; } try { resolve({ file, name, size: fs.statSync(file).size }); } catch (e) { reject(e); } });
     out.on('error', reject);
   });
 }
@@ -289,6 +307,7 @@ export async function runBackup({ manual = false } = {}) {
     sysLog('backup', `Sauvegarde ${manual ? 'manuelle' : 'automatique'} : ${name} (${(size / 1024).toFixed(0)} Ko${remotes.length ? `, envoyée vers ${sent}/${remotes.length} serveur(s)` : ''})`, { level: failed.length ? 'warn' : 'info' });
     return { ok: true, file, name, size, remote, message, remotes: results };
   } catch (e) {
+    if (e.busy) return { ok: false, error: e.message }; // une autre sauvegarde tourne : ce n'est pas un échec à enregistrer
     await query('INSERT INTO backups (filename, status, message) VALUES ($1,$2,$3)', ['—', 'error', e.message]).catch(() => {});
     sysLog('backup', `Sauvegarde échouée : ${e.message}`, { level: 'error' });
     return { ok: false, error: e.message };
@@ -390,7 +409,8 @@ export async function inspectDump(file) {
 function runPsql(file, url, { wrapTx = false, onLine } = {}) {
   return new Promise((resolve, reject) => {
     const [cmd, args] = catCmd(file);
-    const psql = spawn('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=0', '--dbname', url], { stdio: ['pipe', 'ignore', 'pipe'] });
+    const pg = pgConn(url); // mot de passe dans l'environnement du processus, pas dans ses arguments
+    const psql = spawn('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=0', '--dbname', pg.dbname], { stdio: ['pipe', 'ignore', 'pipe'], env: { ...process.env, ...pg.env } });
     const errors = []; let errorCount = 0; let buf = '';
     psql.stderr.on('data', (d) => {
       buf += d;

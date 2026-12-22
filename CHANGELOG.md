@@ -1,5 +1,32 @@
 # Historique des versions — NetCast
 
+## [3.18.0] — 2026-12-22 — Sauvegarde avant mise à jour : plus de blocage, mot de passe protégé
+
+### Le problème
+Une mise à jour lancée depuis la page Versions pouvait rester plusieurs minutes à l'étape « Sauvegarde de la base », sans rien afficher. Deux sauvegardes tournaient en même temps, et le mot de passe de la base était lisible dans la liste des processus du serveur.
+
+### La cause
+La sauvegarde faite avant une mise à jour ne savait pas qu'une autre sauvegarde était déjà en cours (sauvegarde automatique, sauvegarde manuelle ou téléchargement depuis la page Sauvegardes). Les deux se partageaient le serveur et se ralentissaient l'une l'autre. De plus, la sauvegarde est volontairement lente pour ne pas gêner les flux (réglage « CPU de la sauvegarde ») : sur une grosse base, elle dure plusieurs minutes même seule.
+
+### Ce qui change
+- **Une seule sauvegarde à la fois**, quelle que soit son origine. Si une sauvegarde est déjà en cours, la seconde est refusée avec le message « Une sauvegarde de la base est déjà en cours ».
+- **Le mot de passe de la base n'apparaît plus dans la liste des processus**, ni pour les sauvegardes et restaurations du panel, ni dans l'installeur (installation, restauration, migration du main, désinstallation).
+- **Page Versions : case « Sauvegarder la base avant la mise à jour »**, cochée par défaut. Le panel retient votre choix.
+- **Avancement visible** pendant la sauvegarde : taille écrite et durée écoulée.
+- **Bouton « Passer la sauvegarde »** : la mise à jour continue sans copie de la base.
+- **Bouton « Annuler la mise à jour »** : la sauvegarde est arrêtée, le fichier incomplet est supprimé, le panel reste dans la version actuelle. Possible seulement pendant la sauvegarde, avant toute installation.
+- **Si la sauvegarde échoue**, la mise à jour s'arrête avec un message clair et rien n'est installé. Pour mettre à jour quand même, décochez la case.
+- Une sauvegarde automatique qui tombe pendant une autre est simplement reportée : elle n'apparaît plus comme une erreur dans l'historique.
+
+### À savoir
+- Sans sauvegarde, un retour en arrière après une mise à jour ratée n'est possible qu'avec une sauvegarde plus ancienne. Vérifiez la date de la dernière dans Système → Sauvegardes avant de décocher.
+- Si une sauvegarde automatique est en cours au moment où vous lancez la mise à jour, celle-ci s'arrête avec le message « déjà en cours » : attendez la fin de la sauvegarde, puis relancez.
+- Si le panel redémarre pendant la sauvegarde, la page indique que la mise à jour a été interrompue ; relancez-la.
+- Les boutons de cette version apparaissent à partir de la mise à jour suivante : la mise à jour qui installe la 3.18.0 se déroule encore avec l'ancienne page.
+
+### Mise à jour
+Main seul. Aucune migration de base. Les lecteurs en cours ne sont pas coupés.
+
 ## [3.17.0] — 2026-12-13 — Mise à jour et redémarrage d'un serveur sans couper les lecteurs
 
 ### Le problème

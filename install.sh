@@ -166,8 +166,9 @@ setup_database() {
   fi
   pw="${pw:-$(rand 24)}"
   su - postgres -c "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='iptv'\"" | grep -q 1 \
-    || su - postgres -c "psql -c \"CREATE USER iptv WITH PASSWORD '$pw';\"" >/dev/null
-  su - postgres -c "psql -c \"ALTER USER iptv WITH PASSWORD '$pw';\"" >/dev/null
+    || su - postgres -c "psql -c \"CREATE USER iptv;\"" >/dev/null
+  # mot de passe envoyé par l'entrée standard : il n'apparaît pas dans la liste des processus
+  printf '%s\n' "ALTER USER iptv WITH PASSWORD '$pw';" | su - postgres -c "psql -q" >/dev/null
   su - postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='iptv'\"" | grep -q 1 \
     || su - postgres -c "psql -c \"CREATE DATABASE iptv OWNER iptv;\"" >/dev/null
   grant_createdb
@@ -403,6 +404,11 @@ setup_nginx() {
     c_err "Configuration Nginx invalide :"; nginx -t
   fi
 }
+
+# Mot de passe PostgreSQL hors des arguments (3.18.0) : les arguments d'un processus sont lisibles dans la liste des processus.
+# pg_pass : mot de passe de l'adresse (décodé) ; pg_url : la même adresse sans mot de passe. Usage : PGPASSWORD="$(pg_pass "$U")" psql "$(pg_url "$U")"
+pg_pass() { local p; p=$(printf '%s' "$1" | sed -nE 's#^[a-z]+://[^:/@]*:([^@]*)@.*#\1#p'); printf '%b' "$(printf '%s' "$p" | sed 's/%/\\x/g')"; }
+pg_url() { printf '%s' "$1" | sed -E 's#^([a-z]+://[^:/@]*):[^@]*@#\1@#'; }
 
 setup_helper() {
   install -m 0755 -o root -g root "$APP_DIR/deploy/iptv-panel-helper" /usr/local/sbin/iptv-panel-helper
@@ -677,13 +683,14 @@ case "$MODE" in
     systemctl stop iptv-panel.socket iptv-panel >/dev/null 2>&1 || systemctl stop iptv-panel >/dev/null 2>&1 || true
     DB_URL=$(grep -E '^DATABASE_URL=' "$APP_DIR/backend/.env" | cut -d= -f2-)
     c_info "Import de $RESTORE_FILE dans PostgreSQL…"
-    if [[ "$RESTORE_FILE" == *.gz ]]; then gunzip -c "$RESTORE_FILE" | psql -q -v ON_ERROR_STOP=0 "$DB_URL" >/dev/null 2>/tmp/iptv-restore.log
-    else psql -q -v ON_ERROR_STOP=0 "$DB_URL" < "$RESTORE_FILE" >/dev/null 2>/tmp/iptv-restore.log; fi
+    export PGPASSWORD; PGPASSWORD="$(pg_pass "$DB_URL")"
+    if [[ "$RESTORE_FILE" == *.gz ]]; then gunzip -c "$RESTORE_FILE" | psql -q -v ON_ERROR_STOP=0 "$(pg_url "$DB_URL")" >/dev/null 2>/tmp/iptv-restore.log
+    else psql -q -v ON_ERROR_STOP=0 "$(pg_url "$DB_URL")" < "$RESTORE_FILE" >/dev/null 2>/tmp/iptv-restore.log; fi
     grep -ci "^ERROR" /tmp/iptv-restore.log >/dev/null && c_warn "$(grep -ci '^ERROR' /tmp/iptv-restore.log) avertissement(s) — détail : /tmp/iptv-restore.log" || true
     run_migrations
     # l'ID de ce serveur est 1 (main) : on remet son hôte à l'IP actuelle si elle a changé
     ip=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
-    psql -q "$DB_URL" -c "UPDATE servers SET host='${ip}', status='online' WHERE id=1;" >/dev/null 2>&1 || true
+    psql -q "$(pg_url "$DB_URL")" -c "UPDATE servers SET host='${ip}', status='online' WHERE id=1;" >/dev/null 2>&1 || true
     chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
     systemctl start iptv-panel
     sleep 3
@@ -722,7 +729,7 @@ case "$MODE" in
     [[ "$old_ver" == "$new_ver" ]] || c_warn "versions différentes : ancien main $old_ver, cette machine $new_ver — les migrations SQL manquantes seront appliquées ici"
     tmp=$(mktemp -d /tmp/iptv-migrate.XXXXXX)
     c_info "Sauvegarde de la base de l'ancien main (pg_dump)…"; t0=$SECONDS
-    ssh $SSHC "root@${OLD_MAIN}" 'set -a; . /opt/iptv-panel/backend/.env; set +a; pg_dump --clean --if-exists --no-owner --no-privileges "$DATABASE_URL" | gzip -3' >"$tmp/db.sql.gz"
+    ssh $SSHC "root@${OLD_MAIN}" 'set -a; . /opt/iptv-panel/backend/.env; set +a; export PGPASSWORD="$(printf %s "$DATABASE_URL" | sed -nE "s#^[a-z]+://[^:/@]*:([^@]*)@.*#\1#p")"; pg_dump --clean --if-exists --no-owner --no-privileges "$(printf %s "$DATABASE_URL" | sed -E "s#^([a-z]+://[^:/@]*):[^@]*@#\1@#")" | gzip -3' >"$tmp/db.sql.gz"
     [[ -s "$tmp/db.sql.gz" ]] || { c_err "pg_dump vide : vérifiez PostgreSQL sur l'ancien main"; exit 1; }
     ssh $SSHC "root@${OLD_MAIN}" 'cat /opt/iptv-panel/backend/.env' >"$tmp/old.env"
     c_ok "Base sauvegardée ($(du -h "$tmp/db.sql.gz" | cut -f1), $(( SECONDS - t0 )) s)"
@@ -746,7 +753,7 @@ case "$MODE" in
     c_ok "secrets repris de l'ancien main (ENCRYPTION_KEY, JWT_SECRET, PUBLIC_URL)"
     DB_URL=$(grep -E '^DATABASE_URL=' "$env" | cut -d= -f2-)
     c_info "Import de la base…"; t0=$SECONDS
-    gunzip -c "$tmp/db.sql.gz" | psql -q -v ON_ERROR_STOP=0 "$DB_URL" >/dev/null 2>"$tmp/restore.log" || true
+    gunzip -c "$tmp/db.sql.gz" | PGPASSWORD="$(pg_pass "$DB_URL")" psql -q -v ON_ERROR_STOP=0 "$(pg_url "$DB_URL")" >/dev/null 2>"$tmp/restore.log" || true
     n_err=$(grep -ci '^ERROR' "$tmp/restore.log" || true); [[ "${n_err:-0}" -gt 0 ]] && c_warn "${n_err} avertissement(s) à l'import — détail : $tmp/restore.log"
     c_ok "Base importée ($(( SECONDS - t0 )) s)"
     run_migrations
@@ -801,7 +808,7 @@ case "$MODE" in
     # sauvegarde de sécurité de la base avant toute chose (main seulement)
     if [[ "${PURGE:-0}" == 1 && -f "$APP_DIR/backend/.env" ]] && ! grep -q '^EDGE_MODE=true' "$APP_DIR/backend/.env" && command -v pg_dump >/dev/null 2>&1; then
       DB_URL=$(grep -E '^DATABASE_URL=' "$APP_DIR/backend/.env" | cut -d= -f2- | tr -d '"'); out="/root/iptv-panel-derniere-sauvegarde-$(date +%Y%m%d-%H%M%S).sql.gz"
-      pg_dump "$DB_URL" 2>/dev/null | gzip >"$out" && c_ok "Sauvegarde de la base avant suppression : $out" || { rm -f "$out"; c_warn "sauvegarde impossible (base déjà absente ?)"; }
+      PGPASSWORD="$(pg_pass "$DB_URL")" pg_dump "$(pg_url "$DB_URL")" 2>/dev/null | gzip >"$out" && c_ok "Sauvegarde de la base avant suppression : $out" || { rm -f "$out"; c_warn "sauvegarde impossible (base déjà absente ?)"; }
     fi
     systemctl disable --now iptv-panel.socket >/dev/null 2>&1 || true
     systemctl disable --now iptv-panel >/dev/null 2>&1 || true

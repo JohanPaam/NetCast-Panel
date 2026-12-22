@@ -41,6 +41,10 @@ export function mergeRun(run, state, now = Date.now()) {
     const mine = state && state.version === `v${run.version}` && state.at * 1000 >= run.started - 5000;
     Object.assign(out, mine ? { step: state.step, status: state.status === 'ok' ? 'done' : state.status, error: state.error || null } : { step: 'download', status: 'running' });
   }
+  // 3.18.0 — étape de sauvegarde : avancement, sauvegarde passée, et processus disparu (panel redémarré pendant la sauvegarde)
+  if (run.step === 'backup' && run.status === 'running' && run.progress) out.progress = run.progress;
+  if (run.backup_skipped) out.backup_skipped = true;
+  if (out.status === 'running' && run.step === 'backup' && run.beat && now - run.beat > 60e3) Object.assign(out, { status: 'failed', error: 'La sauvegarde s\'est interrompue (panel redémarré ?). Rien n\'a été installé.' });
   if (out.status === 'running' && now - run.started > 45 * 60e3) Object.assign(out, { status: 'failed', error: 'Aucune nouvelle de la mise à jour depuis 45 minutes' });
   return out;
 }
