@@ -1,5 +1,48 @@
 # Historique des versions — NetCast
 
+## [3.19.0] — 2026-12-22 — Alertes Discord et tableau de capacité
+
+### Alertes Discord (désactivées par défaut)
+Le panel peut prévenir dans un salon Discord quand quelque chose ne va pas. Réglage : **Système → Paramètres généraux → Intégrations → « Discord : alertes »**.
+
+1. Dans Discord : Modifier le salon → Intégrations → Webhooks → Nouveau webhook → Copier l'URL. Utilisez un webhook différent de celui du status des services.
+2. Collez le lien, cochez « Envoyer les alertes », puis « Enregistrer et envoyer une alerte de test ».
+
+Chaque type d'alerte a sa case et son seuil :
+- **Serveur proche de sa limite** : clients ou débit au-dessus de 85 % de la limite du serveur, ou CPU au-dessus de 90 % pendant 5 minutes.
+- **Serveur hors ligne**, puis de retour (après 3 minutes sans nouvelles).
+- **Flux tombé** : chaîne permanente en erreur, sans source, ou en redémarrages répétés depuis plus de 5 minutes. Les chaînes à la demande et celles arrêtées à la main ne sont pas concernées.
+- **Disque système ou disque d'archive presque plein** : moins de 10 Go ou moins de 10 % libres.
+- **Certificat SSL** qui expire dans moins de 14 jours, ou demande échouée.
+- **Sauvegarde** échouée, ou aucune sauvegarde réussie depuis 2 jours.
+- **Mise à jour du panel** échouée.
+
+Comment elles se comportent :
+- **Une alerte par problème**, pas une par minute. Un message « Résolu » quand le problème disparaît. Un rappel toutes les 6 heures tant qu'il dure (réglable, 0 = jamais).
+- Un problème doit durer un minimum avant d'alerter : les à-coups sont ignorés.
+- **Plus de 5 flux qui tombent en même temps** (panne d'un fournisseur) : un seul message qui les liste.
+- Si Discord est en panne ou limite les envois, le panel attend et renvoie ensuite : aucune alerte n'est perdue (jusqu'à 6 heures), et rien d'autre n'est ralenti.
+- Les contrôles tournent une fois par minute sur le serveur main et ne pèsent presque rien.
+
+### Tableau de capacité
+Nouvelle page **Infrastructure → Capacité**. Une ligne par serveur :
+- maintenant : clients, débit sortant, CPU, flux en cours ;
+- ses limites (celles de la fiche du serveur) et la **marge restante** en clients et en Mbps ;
+- les **pics sur 24 heures, 7 jours et 30 jours** (clients, débit, CPU), avec la date de chaque pic ;
+- un état : à l'aise, proche de la limite, saturé.
+
+En bas : le total du parc et la marge totale. Un clic sur un serveur ouvre ses graphiques.
+Un serveur sans limite affiche « pas de limite » : aucune marge n'est inventée, et il n'entre pas dans la marge totale.
+
+### À savoir
+- Les pics viennent des statistiques déjà enregistrées chaque minute et gardées 30 jours (Paramètres → Logs → « Statistiques serveurs »). Si vous avez réduit cette durée, le pic 30 jours est partiel et la page le signale.
+- Le seuil « proche de la limite » de la page Capacité est celui des alertes (85 % par défaut).
+- L'ancienne alerte par e-mail « edge injoignable » (onglet E-mail) continue de fonctionner. Si vous activez la nouvelle alerte « serveur hors ligne », décochez « Envoyer aussi sur Discord » dans l'ancienne pour ne pas recevoir deux messages.
+- Une sauvegarde automatique activée mais qui n'a encore jamais réussi ne déclenche pas l'alerte « aucune sauvegarde depuis N jours ».
+
+### Mise à jour
+Main seul. Une migration de base ajoute les réglages des alertes (rapide). Les lecteurs en cours ne sont pas coupés.
+
 ## [3.18.0] — 2026-12-22 — Sauvegarde avant mise à jour : plus de blocage, mot de passe protégé
 
 ### Le problème

@@ -11,6 +11,7 @@ import { config } from '../config.js';
 import { audit } from '../lib/logger.js';
 import { sshTest, sshExec, installEdge, getServer, runHelper, removeServers } from '../services/serverService.js';
 import { getSetting, setSetting } from '../lib/settings.js';
+import { capacityReport } from '../services/capacity.js';
 
 const FIELDS = ['name', 'type', 'host', 'http_port', 'https_port', 'ssh_host', 'ssh_port', 'ssh_user', 'ssh_password', 'ssh_private_key', 'ssh_key', 'ssh_key_passphrase', 'max_clients', 'max_bandwidth_mbps', 'weight', 'enabled', 'domains', 'private_ip', 'timeshift_only', 'proxied', 'geoip_countries', 'geoip_priority', 'geo_lb', 'network_speed_mbps', 'https_enabled', 'rtmp_port', 'http_ports', 'https_ports', 'network_interface', 'hls_tmpfs_mb', 'on_demand'];
 const SECRETS = ['ssh_password', 'ssh_private_key', 'ssh_key', 'ssh_key_passphrase'];
@@ -116,6 +117,9 @@ export default async function serverRoutes(app) {
     await audit(req, 'server.lb', 'servers', null, { mode: b.mode, servers: n });
     return { ok: true, updated: n };
   });
+  /** Tableau de capacité (3.19.0) : charge, limites, marges et pics de chaque serveur */
+  app.get('/capacity', { preHandler: admin }, async () => capacityReport());
+
   app.get('/live/status', { preHandler: admin }, async () => {
     const servers = await many('SELECT * FROM servers ORDER BY id');
     const out = [];

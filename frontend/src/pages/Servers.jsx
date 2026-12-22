@@ -336,7 +336,7 @@ function SshConsole({ server, onClose }) {
   </Modal>;
 }
 
-function History({ server, onClose }) {
+export function History({ server, onClose }) {
   if (!server) return null;
   return <Modal open={!!server} onClose={onClose} title={`Graphiques — ${server.name}`} size="xl"><HistoryPanel server={server} /></Modal>;
 }

@@ -60,3 +60,6 @@ jobs:
       - name: Redémarrage sans coupure — 2 workers (cluster)
         working-directory: backend
         run: node test/relais/run.mjs 2
+      - name: Alertes et capacité — requêtes sur une vraie base
+        working-directory: backend
+        run: node test/relais/sql.mjs

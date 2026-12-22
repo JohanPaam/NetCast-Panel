@@ -60,6 +60,7 @@ import { startRecordings } from './services/recordings.js';
 import { startActivityRollup } from './services/activityRollup.js';
 import { startAsnLists } from './services/asnLists.js';
 import { startDiscordStatus } from './services/discordStatus.js';
+import { startAlerts } from './services/alerts.js';
 import { startVodFoldersScheduler } from './services/vodFolders.js';
 import streamRoutes, { categoryRoutes, profileRoutes } from './routes/streams.js';
 import { movieRoutes, seriesRoutes, episodeRoutes, tmdbRoutes, importRoutes } from './routes/vod.js';
@@ -461,7 +462,7 @@ if (ownsStreams) {
   import('./services/archiveStorage.js').then((m) => m.startArchiveStorage()).catch((e) => console.warn('archiveStorage :', e.message)); // stockage SFTP des archives (v1.1.3)
   startStatsReporter();
   if (!config.isEdge) import('./services/serverService.js').then((m) => m.realignMainAddress()).catch((e) => console.warn('realignMainAddress :', e.message)); // base restaurée depuis un autre serveur (v1.1.13)
-  if (!config.isEdge) { startReachability(); startRequestAutoClose(); startEpgScheduler(); startCron(); startVodFoldersScheduler(); startRecordings(); startActivityRollup(); startAsnLists(); startDiscordStatus(); setTimeout(() => ensureActivityIndexes(), 60_000).unref(); startBackupScheduler(); startUpdateCheck(); startWatchStats(); startSslRenewal(); startEdgeAutoUpdate(); startEdgeAlerts(); await ensureVapid().catch((e) => app.log.warn(`VAPID : ${e.message}`)); }
+  if (!config.isEdge) { startReachability(); startRequestAutoClose(); startEpgScheduler(); startCron(); startVodFoldersScheduler(); startRecordings(); startActivityRollup(); startAsnLists(); startDiscordStatus(); startAlerts(); setTimeout(() => ensureActivityIndexes(), 60_000).unref(); startBackupScheduler(); startUpdateCheck(); startWatchStats(); startSslRenewal(); startEdgeAutoUpdate(); startEdgeAlerts(); await ensureVapid().catch((e) => app.log.warn(`VAPID : ${e.message}`)); }
 }
 
 // ---- Démarrage ----

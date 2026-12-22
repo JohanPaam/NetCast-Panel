@@ -1,7 +1,7 @@
 // Menu du panel (3.0) : groupes repliables, sous-menus. Utilisé par la barre latérale et par le menu horizontal (thème Horizon).
 // Entrée : { to, label, icon, role?, maxRole?, perm?, badge? } ; sous-menu : { label, icon, items: [...] }.
 import { t } from '../lib/i18n.js';
-import { ListChecks, Globe, Network, Mail, Sparkles, LayoutDashboard, Tv, FolderTree, DatabaseZap, Film, Clapperboard, CalendarDays, Layers, Users, Server, Shield, Settings, ScrollText, Package, Upload, UserCircle, Radio, RadioTower, ListVideo, Inbox, MessageSquare, Satellite, ClipboardList, Megaphone, Activity, LayoutTemplate, ListOrdered, Ban, Video, HardDrive, Tablet, Library, Wrench, FileText, LogIn, AlertTriangle, History, FolderSearch, BookOpen, Cpu, Radar, Coins, Trophy, Bug, ShieldCheck, UsersRound, KeyRound, SlidersHorizontal, Scale, DatabaseBackup } from 'lucide-react';
+import { ListChecks, Globe, Network, Mail, Sparkles, LayoutDashboard, Tv, FolderTree, DatabaseZap, Film, Clapperboard, CalendarDays, Layers, Users, Server, Shield, Settings, ScrollText, Package, Upload, UserCircle, Radio, RadioTower, ListVideo, Inbox, MessageSquare, Satellite, ClipboardList, Megaphone, Activity, LayoutTemplate, ListOrdered, Ban, Video, HardDrive, Tablet, Library, Wrench, FileText, LogIn, AlertTriangle, History, FolderSearch, BookOpen, Cpu, Radar, Coins, Trophy, Bug, ShieldCheck, UsersRound, Gauge, KeyRound, SlidersHorizontal, Scale, DatabaseBackup } from 'lucide-react';
 
 export const NAV = [
   { label: t('Dashboard'), icon: LayoutDashboard, items: [
@@ -46,6 +46,7 @@ export const NAV = [
   ] },
   { label: t('Infrastructure'), icon: Server, items: [
     { to: '/servers', label: t('Serveurs'), icon: Server, perm: 'servers_manage' },
+    { to: '/capacity', label: t('Capacité'), icon: Gauge, perm: 'servers_manage' },
     { to: '/load-balancing', label: t('Load Balancing'), icon: Scale, role: 'admin', perm: 'servers_manage' },
     { to: '/processes', label: t('Process Monitor'), icon: Cpu, role: 'admin', perm: 'servers_manage' },
     { to: '/transcode-profiles', label: t('Transcode Profiles'), icon: SlidersHorizontal, role: 'superadmin' },

@@ -22,6 +22,7 @@ import Import from './pages/Import.jsx';
 import Epg from './pages/Epg.jsx';
 import { Bouquets, Packages } from './pages/Bouquets.jsx';
 import Servers from './pages/Servers.jsx';
+import Capacity from './pages/Capacity.jsx';
 import Restream from './pages/Restream.jsx';
 import Groups from './pages/Groups.jsx';
 import LoadBalancing from './pages/LoadBalancing.jsx';
@@ -107,6 +108,7 @@ export default function App() {
               <Route path="bouquets" element={<Guard perm="bouquets_manage"><Bouquets /></Guard>} />
               <Route path="packages" element={<Guard role="admin" perm="bouquets_manage"><Packages /></Guard>} />
               <Route path="servers" element={<Guard perm="servers_manage"><Servers /></Guard>} />
+              <Route path="capacity" element={<Guard perm="servers_manage"><Capacity /></Guard>} />
               <Route path="connections" element={<Guard role="admin"><Connections /></Guard>} />
               <Route path="security" element={<Guard role="admin"><Security /></Guard>} />
               <Route path="restream" element={<Guard role="admin"><Restream key="rs" /></Guard>} />

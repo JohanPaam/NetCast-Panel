@@ -108,6 +108,8 @@ export async function securityRoutes(app) {
     sysLog('security', `Jetons internes régénérés par ${req.user?.username || '?'} : les anciens liens /internal/ sont refusés`, { level: 'warn' });
     return { ok: true };
   });
+  /** Alertes Discord : envoi immédiat d'un message de test (3.19.0) */
+  app.post('/alerts-test', { preHandler: app.requireRole('superadmin') }, async (req, reply) => { const { sendTestAlert } = await import('../services/alerts.js'); try { return await sendTestAlert(); } catch (e) { return reply.code(400).send({ error: e.message }); } });
   /** Status des services → Discord : envoi immédiat (bouton « Tester ») */
   app.post('/discord-status-test', { preHandler: app.requireRole('superadmin') }, async (req, reply) => { const { pushDiscordStatus } = await import('../services/discordStatus.js'); try { return await pushDiscordStatus({ force: true }); } catch (e) { return reply.code(400).send({ error: e.message }); } });
   /** Adresses reconnues comme serveurs du panel (accès internes) */
@@ -188,6 +190,8 @@ export async function settingsRoutes(app) {
   app.get('/', { preHandler: superadmin }, async () => { const { relay_token_salt, ...rest } = allSettings(); return rest; });
   app.put('/', { preHandler: superadmin }, async (req) => {
     const before = allSettings();
+    // 3.19.0 — webhook des alertes : même validation que celui du status (le panel n'appelle aucune autre adresse)
+    if (req.body?.alerts_webhook) { const { validWebhook } = await import('../services/discordStatus.js'); if (!validWebhook(req.body.alerts_webhook)) throw Object.assign(new Error('Webhook des alertes : lien invalide (attendu : https://discord.com/api/webhooks/…)'), { statusCode: 400 }); }
     // webhook Discord changé : le message suivi est oublié (un nouveau sera créé dans le nouveau salon)
     if (req.body?.discord_status_webhook !== undefined && String(req.body.discord_status_webhook || '') !== String(before.discord_status_webhook || '')) await setSetting('discord_status_message_id', '');
     for (const [k, v] of Object.entries(req.body || {})) if (/^[a-z0-9_]+$/.test(k) && k !== 'relay_token_salt' && k !== 'discord_status_message_id') await setSetting(k, v);
