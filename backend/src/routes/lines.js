@@ -107,6 +107,22 @@ export default async function lineRoutes(app) {
     return { rows: rows.map((r) => ({ ...r, active_connections: counts.get(r.id) || 0, online: (counts.get(r.id) || 0) > 0 })), total, page: Number(page), limit: lim };
   });
 
+  /** 3.21.0 — tests de connexion faits par le client depuis son espace (utile pour répondre à un ticket) */
+  app.get('/:id/speedtests', { preHandler: auth }, async (req, reply) => {
+    const line = await scopedLine(app, req, req.params.id);
+    if (!line) return reply.code(404).send({ error: 'Introuvable' });
+    const rows = await many('SELECT id, created_at, level, mbps, latency_ms, results FROM line_speedtests WHERE line_id=$1 ORDER BY created_at DESC LIMIT 20', [line.id]);
+    const names = new Map((await many('SELECT id, name FROM servers')).map((s) => [s.id, s.name]));
+    return rows.map((r) => ({ ...r, results: (r.results || []).map((x) => ({ ...x, server: names.get(x.server_id) || `#${x.server_id}` })) }));
+  });
+  /** 3.21.0 — journal des rappels d'expiration envoyés (un revendeur ne voit que ses lines) */
+  app.get('/reminders/log', { preHandler: auth }, async (req) => {
+    const scope = await app.scopeUserIds(req); const params = []; let where = '';
+    if (scope) { params.push(scope); where = 'WHERE l.owner_id = ANY($1)'; }
+    return many(`SELECT r.line_id, l.username, r.tier, r.exp_date, r.ok, r.push, r.error, r.attempts, r.sent_at FROM line_reminder_log r JOIN lines l ON l.id = r.line_id ${where} ORDER BY r.sent_at DESC LIMIT 200`, params);
+  });
+
+
   app.get('/:id', { preHandler: auth }, async (req, reply) => {
     const line = await scopedLine(app, req, req.params.id);
     if (!line) return reply.code(404).send({ error: 'Introuvable' });

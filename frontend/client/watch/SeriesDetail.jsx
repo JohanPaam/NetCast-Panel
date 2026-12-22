@@ -1,6 +1,6 @@
 // Fiche série : infos + sélecteur de saison + épisodes (vignette, SxxExx titre, synopsis, durée) ; lecture avec épisode suivant/précédent.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Clapperboard, Play, Star, ExternalLink, ChevronDown } from 'lucide-react';
 import { get, post } from '../lib/api.js';
 import { Spinner, useToast } from '../components/ui.jsx';
@@ -44,6 +44,9 @@ export default function SeriesDetail() {
   const nextEp = idx >= 0 ? allEpisodes[idx + 1] : null; const prevEp = idx > 0 ? allEpisodes[idx - 1] : null;
   const goNext = useMemo(() => (nextEp ? () => launch(nextEp, 0) : undefined), [nextEp, launch]);
   const goPrev = useMemo(() => (prevEp ? () => launch(prevEp, 0) : undefined), [prevEp, launch]);
+  // 3.21.0 — arrivée depuis « Continuer à regarder » (?ep=<numéro>) : l'épisode reprend directement
+  const [sp, setSp] = useSearchParams();
+  useEffect(() => { const want = Number(sp.get('ep')); if (!s || !want) return; setSp({}, { replace: true }); const ep = allEpisodes.find((e) => e.id === want); if (ep) launch(ep, resumePos(resumeKey('episode', ep.id)) || 0); }, [s]); // eslint-disable-line react-hooks/exhaustive-deps
   const close = useCallback(() => { setCur(null); setTick((t) => t + 1); }, []);
 
   if (err) return <Shell onBack={() => navigate(-1)}><div className="p-10 text-center text-ink-soft">{err}</div></Shell>;

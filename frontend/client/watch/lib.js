@@ -1,5 +1,6 @@
 // Utilitaires du lecteur web : favoris et reprise de lecture (localStorage), formatage, hooks légers.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { get, post, del } from '../lib/api.js';
 
 const readJson = (key, fallback) => { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } };
 const writeJson = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
@@ -31,9 +32,30 @@ export function useFavorites(key) {
 const RESUME_KEY = 'sb_resume';
 export const resumeKey = (type, id) => `${type}:${id}`;
 export function getResume(key) { const all = readJson(RESUME_KEY, {}); return all[key] || null; }
-export function setResume(key, pos, dur) {
+// 3.21.0 — la position suit le client d'un appareil à l'autre (si l'exploitant l'a activé) : envoyée au serveur au plus toutes les 15 s,
+// et tout de suite à la pause ou à la fermeture du lecteur. Le navigateur garde sa copie : c'est le repli si le serveur ne répond pas.
+const DONE = 0.9; // vu à plus de 90 % = terminé
+let syncOn = false, lastSent = 0, pending = null;
+export const setResumeSync = (on) => { syncOn = !!on; };
+const sendResume = () => { if (!pending) return; const p = pending; pending = null; lastSent = Date.now(); const [kind, id] = p.key.split(':'); post('/progress', { kind, id: Number(id), pos: p.pos, dur: p.dur }).catch(() => {}); };
+export const flushResume = () => { if (syncOn) sendResume(); };
+/** Positions du serveur fusionnées dans le navigateur (la plus récente gagne) ; renvoie la rangée « Continuer à regarder » */
+export async function pullResume() {
+  if (!syncOn) return [];
+  const r = await get('/progress'); const all = readJson(RESUME_KEY, {});
+  for (const p of r.positions || []) {
+    const k = `${p.kind}:${p.id}`, at = new Date(p.at).getTime();
+    if (all[k] && (all[k].at || 0) >= at) continue;
+    if (p.dur && p.pos / p.dur > DONE) delete all[k]; else all[k] = { pos: p.pos, dur: p.dur, at };
+  }
+  writeJson(RESUME_KEY, all);
+  return r.items || [];
+}
+export function dropResume(kind, id) { clearResume(`${kind}:${id}`); if (syncOn) del(`/progress/${kind}/${id}`).catch(() => {}); }
+export function setResume(key, pos, dur, now = false) {
+  if (syncOn) { pending = { key, pos: Math.floor(pos), dur: Math.floor(dur || 0) }; if (now || Date.now() - lastSent >= 15000) sendResume(); }
   const all = readJson(RESUME_KEY, {});
-  if (dur && pos / dur > 0.95) delete all[key]; else all[key] = { pos: Math.floor(pos), dur: Math.floor(dur || 0), at: Date.now() };
+  if (dur && pos / dur > DONE) delete all[key]; else all[key] = { pos: Math.floor(pos), dur: Math.floor(dur || 0), at: Date.now() };
   // On limite la taille (les 200 entrées les plus récentes)
   const keys = Object.keys(all);
   if (keys.length > 200) keys.sort((a, b) => (all[a].at || 0) - (all[b].at || 0)).slice(0, keys.length - 200).forEach((k) => delete all[k]);
@@ -41,7 +63,7 @@ export function setResume(key, pos, dur) {
 }
 export function clearResume(key) { const all = readJson(RESUME_KEY, {}); delete all[key]; writeJson(RESUME_KEY, all); }
 /** Position à proposer en reprise (> 60 s et < 95 %), sinon null */
-export function resumePos(key) { const r = getResume(key); if (!r || r.pos < 60) return null; if (r.dur && r.pos / r.dur >= 0.95) return null; return r.pos; }
+export function resumePos(key) { const r = getResume(key); if (!r || r.pos < 60) return null; if (r.dur && r.pos / r.dur >= DONE) return null; return r.pos; }
 
 /** Volume mémorisé */
 const VOL_KEY = 'sb_volume';

@@ -1,9 +1,10 @@
 // Layout du lecteur web : barre latérale (desktop) / barre d'onglets en bas (mobile). Thème sombre forcé (.watch-root).
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, Link } from 'react-router-dom';
+import { NavLink, Outlet, Link, useLocation } from 'react-router-dom';
 import { Tv, Film, Clapperboard, Home, MonitorX, History } from 'lucide-react';
 import { get } from '../lib/api.js';
-import { browserCaps } from './lib.js';
+import { browserCaps, setResumeSync } from './lib.js';
+import ContinueRow from './ContinueRow.jsx';
 import { useClient } from '../App.jsx';
 import { STR } from '../strings.js';
 
@@ -12,6 +13,7 @@ const NAV = [['/watch/tv', S.tv, Tv], ['/watch/movies', S.movies, Film], ['/watc
 
 export default function WatchLayout() {
   const { config } = useClient();
+  const { pathname } = useLocation(); setResumeSync(config?.resume_sync); // 3.21.0 — reprise de lecture entre appareils
   useEffect(() => {
     // Fond noir bleuté pendant toute la session lecteur (même en thème clair)
     const meta = document.querySelector('meta[name="theme-color"]'); const prev = meta?.getAttribute('content');
@@ -55,6 +57,7 @@ export default function WatchLayout() {
       {/* Contenu */}
       <div className="flex-1 min-w-0 md:pl-20 pb-[72px] md:pb-0">
         {config?.player_notice && <div className="sticky top-0 z-40 bg-accent/15 border-b border-accent/40 text-sm text-ink-strong px-4 py-2 text-center backdrop-blur" role="status">{config.player_notice}</div>}
+        {config?.resume_sync && /^\/watch\/(movies|series)\/?$/.test(pathname) && <ContinueRow />}
         <Outlet />
       </div>
       {/* Barre d'onglets mobile */}

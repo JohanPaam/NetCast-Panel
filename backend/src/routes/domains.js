@@ -152,16 +152,17 @@ export async function mailRoutes(app) {
   app.post('/expiry-preview', { preHandler: sa }, async (req) => {
     const line = req.body?.line_id ? await one('SELECT * FROM lines WHERE id=$1', [req.body.line_id]) : null;
     const l = line || { username: 'client_demo', email: 'client@exemple.com', exp_date: new Date(Date.now() + 7 * 86400e3), max_connections: 1 };
-    const days = Number(req.body?.days) || 7;
+    const days = req.body?.days === 0 ? 0 : Number(req.body?.days) || 7; // 0 = message du jour de l'expiration
     const v = expiryVars(l, days);
-    const subject = renderTemplate(req.body?.subject ?? getSetting('expiry_mail_subject', ''), v);
+    const subject = renderTemplate(req.body?.subject ?? ((days === 0 && getSetting('expiry_mail_subject_0', '')) || getSetting('expiry_mail_subject', '')), v);
     const html = expiryEmailHtml(l, days, { body: req.body?.body ?? null });
     return { subject, html, vars: v };
   });
   app.post('/expiry-test', { preHandler: sa }, async (req, reply) => {
     const to = String(req.body?.to || '').trim(); if (!to) return reply.code(400).send({ error: 'Adresse requise' });
-    const l = { username: 'client_demo', email: to, exp_date: new Date(Date.now() + (Number(req.body?.days) || 7) * 86400e3), max_connections: 1 };
-    try { return await sendExpiryMail(l, Number(req.body?.days) || 7, { to }); } catch (e) { return reply.code(500).send({ error: e.message }); }
+    const days = req.body?.days === 0 ? 0 : Number(req.body?.days) || 7;
+    const l = { username: 'client_demo', email: to, exp_date: new Date(Date.now() + days * 86400e3), max_connections: 1 };
+    try { return await sendExpiryMail(l, days, { to }); } catch (e) { return reply.code(500).send({ error: e.message }); }
   });
   /** E-mail de création de compte : aperçu (gabarit du panel ou texte en cours d'édition) et test. Ouvert à tout utilisateur connecté :
    *  un revendeur prévisualise SON gabarit (ou celui qui s'appliquerait à ses lines) ; sujet / corps fournis = texte en cours d'édition. */

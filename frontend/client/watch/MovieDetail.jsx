@@ -1,6 +1,6 @@
 // Fiche film : backdrop flou, affiche, infos, genres, réalisateur, acteurs, synopsis, Lire / Reprendre, favori.
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, Clapperboard, Play, Star, Clock, ExternalLink } from 'lucide-react';
 import { get, post } from '../lib/api.js';
 import { Spinner, useToast } from '../components/ui.jsx';
@@ -25,6 +25,9 @@ export default function MovieDetail() {
     try { const r = await post('/play', { type: 'movie', id: Number(id), caps: browserCaps(), ...(audio != null ? { audio } : {}) }); setStartAt(from || 0); setPlay(r); } catch (e) { toast.error(e); } finally { setBusy(false); }
   };
   const close = useCallback(() => { setPlay(null); setResumeTick((t) => t + 1); }, []);
+  // 3.21.0 — arrivée depuis « Continuer à regarder » (?resume=1) : la lecture reprend directement
+  const [sp, setSp] = useSearchParams();
+  useEffect(() => { if (!m || !sp.has('resume')) return; setSp({}, { replace: true }); launch(resumePos(rkey) || 0); }, [m]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (err) return <Shell onBack={() => navigate(-1)}><div className="p-10 text-center text-ink-soft">{err}</div></Shell>;
   if (!m) return <Shell onBack={() => navigate(-1)}><div className="flex justify-center py-20"><Spinner /></div></Shell>;

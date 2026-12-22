@@ -5,6 +5,9 @@ import { getSetting, playerPublicUrl } from '../lib/settings.js';
 import { sysLog } from '../lib/logger.js';
 import { config } from '../config.js';
 import { decrypt } from '../lib/crypto.js';
+import crypto from 'node:crypto';
+import { reminderDue, uniqDays } from '../lib/clientRules.js';
+import { notifyLine } from './push.js';
 import { lineStats, createWrappedToken } from './watchStats.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,7 +22,7 @@ export function panelMailConfig() {
     source: 'panel', owner_id: null,
     smtp_host: getSetting('smtp_host', ''), smtp_port: Number(getSetting('smtp_port', 587)) || 587, smtp_secure: getSetting('smtp_secure', false) === true,
     smtp_user: getSetting('smtp_user', ''), smtp_password: getSetting('smtp_password', ''), smtp_from: getSetting('smtp_from', ''), smtp_from_name: getSetting('smtp_from_name', ''),
-    expiry_mail_enabled: getSetting('expiry_mail_enabled', false) === true, expiry_mail_days: getSetting('expiry_mail_days', [30, 7]) || [30, 7],
+    expiry_mail_enabled: getSetting('expiry_mail_enabled', false) === true, expiry_mail_days: getSetting('expiry_mail_days', [7, 3, 1]) || [7, 3, 1],
     expiry_mail_subject: getSetting('expiry_mail_subject', 'Votre abonnement expire dans {days} jours'), expiry_mail_body: getSetting('expiry_mail_body', ''),
     welcome_mail_subject: getSetting('welcome_mail_subject', WELCOME_DEFAULT_SUBJECT), welcome_mail_body: getSetting('welcome_mail_body', '') || WELCOME_DEFAULT_BODY,
     reset_mail_subject: getSetting('reset_mail_subject', RESET_DEFAULT_SUBJECT), reset_mail_body: getSetting('reset_mail_body', '') || RESET_DEFAULT_BODY,
@@ -195,7 +198,9 @@ export function renderTemplate(tpl, vars) { return String(tpl || '').replace(/\{
 /** Variables du gabarit ; `cfg` = configuration résolue (contact = expéditeur résolu), sinon celle du panel */
 export function expiryVars(line, days, cfg = null) {
   const panel = getSetting('panel_name', 'NetCast');
-  return { panel, username: line.username, email: line.email || '', exp_date: line.exp_date ? fmtDateFr(line.exp_date) : '', days, contact: cfg ? cfg.smtp_from || '' : getSetting('smtp_from', ''), max_connections: line.max_connections || 1 };
+  // 3.21.0 — {name}, {renew_url} (lien de renouvellement de l'espace client) et {days_text} (« dans 3 jours », « demain », « aujourd'hui »)
+  const days_text = days <= 0 ? 'aujourd\'hui' : days === 1 ? 'demain' : `dans ${days} jours`;
+  return { panel, username: line.username, name: line.username, renew_url: String(getSetting('client_portal_renew_url', '') || ''), days_text, email: line.email || '', exp_date: line.exp_date ? fmtDateFr(line.exp_date) : '', days, contact: cfg ? cfg.smtp_from || '' : getSetting('smtp_from', ''), max_connections: line.max_connections || 1 };
 }
 export const escapeHtml = esc;
 /**
@@ -211,19 +216,25 @@ export function mailFrame(panel, bodyHtml, footer = '') {
 ${footer ? `  <tr><td style="padding-top:22px;border-top:1px solid #eceef6;margin-top:20px;font-size:12px;color:#7f83a8">${footer}</td></tr>\n` : ''}</table></td></tr></table></body></html>`;
 }
 /** Gabarit HTML complet (cadre + corps saisi dans les paramètres, ou celui de la config résolue `config`) */
-export function expiryEmailHtml(line, days, { body: bodyTpl = null, config: cfg = null } = {}) {
-  const v = expiryVars(line, days, cfg);
+export function expiryEmailHtml(line, days, { body: bodyTpl = null, config: cfg = null, extra = null } = {}) {
+  const v = { ...expiryVars(line, days, cfg), ...(extra || {}) };
   // sécurité : les valeurs issues de la line (username, e-mail, contact…) sont échappées dans le corps HTML (XSS stockée par e-mail)
   const safe = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === 'string' ? esc(x) : x]));
-  const body = renderTemplate(bodyTpl ?? (cfg ? cfg.expiry_mail_body : getSetting('expiry_mail_body', '')), safe);
-  return mailFrame(v.panel, body, `Abonnement : ${esc(v.username)} · expiration le ${esc(v.exp_date)}`);
+  // le jour de l'expiration (0 jour restant) : gabarit dédié s'il existe
+  const body = renderTemplate(bodyTpl ?? ((days <= 0 && getSetting('expiry_mail_body_0', '')) || (cfg ? cfg.expiry_mail_body : getSetting('expiry_mail_body', ''))), safe);
+  const unsub = v.unsubscribe_url ? ` · <a href="${esc(v.unsubscribe_url)}" style="color:#7f83a8">Ne plus recevoir ces rappels</a>` : '';
+  return mailFrame(v.panel, body, `Abonnement : ${esc(v.username)} · expiration le ${esc(v.exp_date)}${unsub}`);
 }
 /** Envoi du rappel : SMTP + gabarit résolus via line.owner_id (revendeur → parent → panel), sauf `config` fourni */
 export async function sendExpiryMail(line, days, { to = null, config: cfg = null } = {}) {
   const dest = to || line.email; if (!dest) throw new Error('Pas d\'adresse e-mail');
   cfg = cfg || await resolveMailConfig(line.owner_id);
-  const subject = renderTemplate(cfg.expiry_mail_subject || 'Votre abonnement expire dans {days} jours', expiryVars(line, days, cfg));
-  return sendMail({ to: dest, subject, html: expiryEmailHtml(line, days, { config: cfg }), config: cfg });
+  // 3.21.0 — lien de renouvellement (réglage de l'espace client, sinon l'espace client) et lien de désinscription signé (vraie line seulement)
+  const portal = line.id ? await import('./clientMail.js').then((m) => m.portalUrl()).catch(() => '') : '';
+  const extra = { renew_url: String(getSetting('client_portal_renew_url', '') || '') || portal };
+  if (line.id && portal) extra.unsubscribe_url = `${portal.replace(/\/client\/?$/, '').replace(/\/$/, '')}/client/api/unsubscribe/${line.id}/${unsubSig(line.id)}`;
+  const subject = renderTemplate((days <= 0 && getSetting('expiry_mail_subject_0', '')) || cfg.expiry_mail_subject || 'Votre abonnement expire dans {days} jours', { ...expiryVars(line, days, cfg), ...extra });
+  return sendMail({ to: dest, subject, html: expiryEmailHtml(line, days, { config: cfg, extra }), config: cfg });
 }// ------------------------------------------------------------------ e-mail de réinitialisation du mot de passe (espace client)
 export const RESET_DEFAULT_SUBJECT = '{panel} — réinitialisation de votre mot de passe';
 export const RESET_DEFAULT_BODY = `<p>Bonjour,</p>
@@ -281,40 +292,52 @@ export async function sendWelcomeMail(line, { to = null, config: cfg = null } = 
   const { subject, html } = await welcomeEmailHtml(line, { config: cfg });
   return sendMail({ to: dest, subject, html, config: cfg });
 }
-const uniqDays = (arr) => [...new Set((arr || []).map(Number).filter((n) => n > 0))].sort((a, b) => b - a);
-/** Ids des lines à prévenir pour le seuil n (déjà prévenues pour ce seuil exclues) ; `ownerIds` restreint aux propriétaires donnés */
-async function expiryCandidates(n, days, ownerIds = null) {
-  const params = [String(n), String(days.filter((d) => d < n)[0] || 0), `expiry-${n}`];
-  let scope = ''; if (ownerIds) { params.push(ownerIds); scope = ` AND l.owner_id = ANY($${params.length})`; }
-  // expire entre maintenant et now + n jours, et pas déjà prévenue pour ce seuil ; on ne prévient pas pour un seuil plus large si un plus petit a déjà été envoyé
-  return many(`SELECT l.* FROM lines l WHERE l.enabled AND l.email IS NOT NULL AND l.email <> '' AND l.exp_date IS NOT NULL
-      AND l.exp_date > now() AND l.exp_date <= now() + ($1 || ' days')::interval AND l.exp_date > now() + ($2 || ' days')::interval
-      AND NOT EXISTS (SELECT 1 FROM line_mail_log m WHERE m.line_id = l.id AND m.kind = $3 AND m.sent_at > now() - interval '60 days')${scope} ORDER BY l.exp_date`, params);
+/** Signature du lien de désinscription des rappels (utilisable sans être connecté, propre à chaque line) */
+export const unsubSig = (lineId) => crypto.createHmac('sha256', config.jwt.secret).update(`unsub-expiry:${lineId}`).digest('hex').slice(0, 32);
+
+/** Lines à examiner : fin dans <= maxDays jours, ou passée depuis moins d'un jour ; avec les paliers déjà envoyés pour leur date de fin actuelle */
+async function reminderRows(maxDays, ownerIds = null) {
+  const params = [String(maxDays)]; let scope = ''; if (ownerIds) { params.push(ownerIds); scope = ' AND l.owner_id = ANY($2)'; }
+  return many(`SELECT l.*, COALESCE((SELECT array_agg(r.tier) FROM line_reminder_log r WHERE r.line_id = l.id AND r.exp_date = l.exp_date AND r.ok), '{}') AS reminders_sent
+      FROM lines l WHERE l.enabled AND l.email IS NOT NULL AND l.email <> '' AND l.exp_date IS NOT NULL
+       AND l.exp_date > now() - interval '1 day' AND l.exp_date <= now() + ($1 || ' days')::interval${scope} ORDER BY l.exp_date`, params);
 }
 /**
- * Quotidien : pour chaque seuil (ex. 30, 7), lines actives avec e-mail expirant dans <= N jours, non encore prévenues pour ce seuil.
- * 1) réglage global du panel (toutes les lines, SMTP/gabarit résolus par propriétaire) ;
- * 2) revendeurs ayant activé leurs propres rappels (expiry_mail_enabled dans mail_settings) avec leurs propres seuils, pour leurs lines
- *    et celles de leurs sous-revendeurs sans config propre. Le journal line_mail_log (line_id, kind='expiry-N') évite les doublons.
+ * Toutes les 6 h : rappel d'expiration par e-mail (et notification push sur les appareils du client) aux lines dont la fin approche.
+ * Quel rappel pour quelle line : reminderDue (lib/clientRules.js) — un seul envoi par palier et par date de fin, le jour de l'expiration
+ * compris ; un renouvellement change la date de fin, donc remet les paliers à zéro ; essais exclus sauf réglage ; client désinscrit exclu.
+ * 1) réglage global du panel (toutes les lines, SMTP / gabarit résolus par propriétaire) ;
+ * 2) revendeurs ayant activé leurs propres rappels (expiry_mail_enabled dans mail_settings) avec leurs propres paliers, pour leurs lines
+ *    et celles de leurs sous-revendeurs sans config propre.
+ * Envoi étalé (300 ms entre deux). Un envoi échoué est noté dans line_reminder_log et retenté au passage suivant, sans doublon.
  */
 export async function sendExpiryReminders() {
   let sent = 0, failed = 0, skipped = null;
-  const done = new Set(); // `${line_id}:${n}` traités dans cette passe
-  const run = async (n, rows, cfg) => {
+  const done = new Set(); // lines traitées dans cette passe
+  const dayOf = getSetting('expiry_mail_day_of', true) !== false, trials = getSetting('expiry_mail_trials', false) === true, push = getSetting('expiry_push_enabled', true) !== false;
+  const run = async (days, rows, cfg) => {
     for (const l of rows) {
-      const key = `${l.id}:${n}`; if (done.has(key)) continue; done.add(key);
-      const left = Math.max(1, Math.ceil((new Date(l.exp_date).getTime() - Date.now()) / 86400e3));
+      if (done.has(l.id)) continue;
+      const due = reminderDue(l, { days, dayOf, trials, sent: l.reminders_sent || [], optOut: l.mail_prefs?.expiry === false });
+      if (!due) continue;
       let useCfg = cfg;
       if (!useCfg) { useCfg = await resolveMailConfig(l.owner_id); if (useCfg.source === 'panel' && !smtpConfigured()) continue; } // panel sans SMTP : on n'insiste pas
-      try { await sendExpiryMail(l, left, { config: useCfg }); await query(`INSERT INTO line_mail_log (line_id, kind) VALUES ($1,$2) ON CONFLICT (line_id, kind) DO UPDATE SET sent_at = now()`, [l.id, `expiry-${n}`]); sent++; }
-      catch (e) { failed++; sysLog('panel', `Rappel d'expiration ${l.username} : ${e.message}`, { level: 'warn' }); }
+      done.add(l.id);
+      let ok = true, error = null, pushed = 0;
+      try { await sendExpiryMail(l, due.days_left, { config: useCfg }); sent++; }
+      catch (e) { ok = false; error = String(e.message || e).slice(0, 300); failed++; sysLog('panel', `Rappel d'expiration ${l.username} : ${e.message}`, { level: 'warn' }); }
+      // notification sur les appareils du client, seulement avec un e-mail parti (un envoi retenté ne renotifie pas)
+      if (ok && push) pushed = await notifyLine(l.id, { title: getSetting('panel_name', 'Abonnement'), body: due.tier === 0 ? 'Votre abonnement expire aujourd\'hui.' : `Votre abonnement expire ${due.days_left === 1 ? 'demain' : `dans ${due.days_left} jours`}.`, url: '/client/', tag: 'expiry' }).catch(() => 0);
+      await query(`INSERT INTO line_reminder_log (line_id, tier, exp_date, ok, push, error) VALUES ($1,$2,$3,$4,$5,$6)
+        ON CONFLICT (line_id, tier, exp_date) DO UPDATE SET ok = EXCLUDED.ok, push = EXCLUDED.push, error = EXCLUDED.error, attempts = line_reminder_log.attempts + 1, sent_at = now()`, [l.id, due.tier, l.exp_date, ok, pushed, error]);
+      if (ok) await query(`INSERT INTO line_mail_log (line_id, kind) VALUES ($1,$2) ON CONFLICT (line_id, kind) DO UPDATE SET sent_at = now()`, [l.id, `expiry-${due.tier}`]); // « dernier rappel » de la fiche de la line
       await new Promise((r) => setTimeout(r, 300));
     }
   };
   // 1) global
   if (getSetting('expiry_mail_enabled', false) === true) {
-    const days = uniqDays(getSetting('expiry_mail_days', [30, 7]));
-    for (const n of days) await run(n, await expiryCandidates(n, days), null);
+    const days = uniqDays(getSetting('expiry_mail_days', [7, 3, 1]));
+    await run(days, await reminderRows(Math.max(1, ...days)), null);
   } else skipped = 'disabled';
   // 2) revendeurs avec rappels propres
   const resellers = await many(`SELECT id, username, role, parent_id, mail_settings FROM users WHERE role IN ('reseller','subreseller') AND status = 'active'
@@ -325,10 +348,11 @@ export async function sendExpiryReminders() {
     const kids = await many(`SELECT id FROM users WHERE parent_id=$1 AND coalesce(mail_settings->>'smtp_host','') = ''`, [u.id]);
     const owners = [u.id, ...kids.map((k) => k.id)];
     const days = uniqDays(cfg.expiry_mail_days);
-    for (const n of days) await run(n, await expiryCandidates(n, days, owners), cfg);
+    await run(days, await reminderRows(Math.max(1, ...days), owners), cfg);
     if (skipped) skipped = null;
   }
   if (skipped && !resellers.length && !smtpConfigured()) return { sent: 0, skipped };
   if (sent || failed) sysLog('panel', `Rappels d'expiration : ${sent} e-mail(s) envoyé(s)${failed ? `, ${failed} échec(s)` : ''}`);
   return { sent, failed, ...(skipped ? { skipped } : {}) };
 }
+

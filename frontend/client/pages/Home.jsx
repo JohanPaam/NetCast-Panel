@@ -1,6 +1,6 @@
 // Accueil de l'espace client : en-tête + blocs du site builder (mise en page publiée par l'admin, ou mise en page par défaut)
 import { Link } from 'react-router-dom';
-import { LogOut, Activity, CalendarDays } from 'lucide-react';
+import { LogOut, Activity, CalendarDays, Gauge } from 'lucide-react';
 import { useClient } from '../App.jsx';
 import { Brand, ThemeToggle, useConfirm } from '../components/ui.jsx';
 import { BlockRenderer, SmartLink } from '../components/blocks.jsx';
@@ -19,6 +19,7 @@ export default function Home() {
           <nav className="hidden md:flex items-center gap-1 ml-4">{(s.nav || []).map((l, i) => <SmartLink key={i} to={l.to || l.href} className="px-3 py-1.5 rounded-lg text-sm text-ink-soft hover:text-ink hover:bg-bg-3">{l.label}</SmartLink>)}</nav>
           <div className="ml-auto flex items-center gap-1">
             <Link to="/guide" className="btn-secondary !py-1.5 !px-3" title={STR.watch.guide}><CalendarDays size={16} /><span className="hidden sm:inline">{STR.watch.guide}</span></Link>
+            {config?.speedtest && <Link to="/speedtest" className="btn-secondary !py-1.5 !px-3" title={STR.speed.tab}><Gauge size={16} /><span className="hidden sm:inline">{STR.speed.tab}</span></Link>}
             {H.show_status_link !== false && <Link to="/status" className="btn-secondary !py-1.5 !px-3" title={STR.status.tab}><Activity size={16} /><span className="hidden sm:inline">{STR.status.tab}</span></Link>}
             {H.show_theme_toggle !== false && (s.theme?.mode || 'user') === 'user' && <ThemeToggle />}
             {H.show_logout !== false && <button type="button" className="btn-secondary !py-1.5 !px-3" onClick={logout} aria-label={STR.logout} title={STR.logout}><LogOut size={16} /><span className="hidden sm:inline">{STR.logout}</span></button>}

@@ -66,3 +66,6 @@ jobs:
       - name: Mode événement — déroulé complet sur une vraie base
         working-directory: backend
         run: node test/relais/events.mjs
+      - name: Espace client — reprise de lecture et rappels sur une vraie base
+        working-directory: backend
+        run: node test/relais/client.mjs

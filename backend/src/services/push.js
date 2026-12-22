@@ -32,6 +32,24 @@ export async function notify(target, payload) {
   else if (target?.roles) { params.push(target.roles); where = 'u.role = ANY($1)'; }
   else return 0;
   const subs = await many(`SELECT s.id, s.endpoint, s.p256dh, s.auth FROM push_subscriptions s JOIN users u ON u.id = s.user_id WHERE ${where}`, params);
+  return deliver(subs, payload);
+}
+/** 3.21.0 — appareil de l'espace client : abonnement rattaché à la line (et non à un utilisateur du panel) */
+export async function subscribeLine(lineId, sub, ua) {
+  if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) throw new Error('Abonnement invalide');
+  await query(`INSERT INTO push_subscriptions (line_id, endpoint, p256dh, auth, user_agent) VALUES ($1,$2,$3,$4,$5)
+               ON CONFLICT (endpoint) DO UPDATE SET line_id = EXCLUDED.line_id, user_id = NULL, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, user_agent = EXCLUDED.user_agent`, [lineId, sub.endpoint, sub.keys.p256dh, sub.keys.auth, String(ua || '').slice(0, 255)]);
+}
+/** Retire l'appareil, seulement s'il appartient bien à cette line */
+export async function unsubscribeLine(lineId, endpoint) { await query('DELETE FROM push_subscriptions WHERE endpoint=$1 AND line_id=$2', [endpoint, lineId]); }
+/** Notification aux appareils d'une line (espace client). Renvoie le nombre d'appareils atteints. */
+export async function notifyLine(lineId, payload) {
+  if (config.isEdge || getSetting('notify_push_enabled', true) === false) return 0;
+  if (!ready) { try { await ensureVapid(); } catch { return 0; } }
+  if (!webpush) return 0;
+  return deliver(await many('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE line_id=$1', [lineId]), payload);
+}
+async function deliver(subs, payload) {
   const body = JSON.stringify({ title: payload.title, body: payload.body, url: payload.url || '/', tag: payload.tag || 'panel', icon: '/icons/icon-192.png', badge: '/icons/badge-96.png' });
   let sent = 0;
   await Promise.all(subs.map(async (s) => {

@@ -8,6 +8,7 @@ import { Badge, Input, Select, Spinner, useToast } from './ui.jsx';
 import RequestCard from './RequestCard.jsx';
 import ServiceStatus from './ServiceStatus.jsx';
 import { STR } from '../strings.js';
+import { pushState, pushEnable, pushDisable } from '../lib/push.js';
 
 const TABS = [['all', STR.tabAll], ['movies', STR.tabMovies], ['series', STR.tabSeries], ['bugs', STR.tabBugs]];
 const TAB_KINDS = { movies: ['add_movie', 'bug_movie'], series: ['add_series', 'bug_series'], bugs: ['bug_channel', 'bug_movie', 'bug_series', 'bug_device'] };
@@ -181,6 +182,17 @@ export function EmailBlock({ me, setMe }) {
 }
 
 /** Quels e-mails de suivi le client souhaite recevoir (défaut : seulement « Ajouté ») */
+/** 3.21.0 — rappel d'expiration en notification sur CET appareil (masqué si le navigateur ne sait pas, ou si l'exploitant l'a coupé) */
+function PushToggle() {
+  const { config } = useClient(); const toast = useToast(); const [st, setSt] = useState(null); const [busy, setBusy] = useState(false);
+  useEffect(() => { if (config?.push) pushState().then(setSt).catch(() => setSt('unsupported')); }, [config?.push]);
+  if (!config?.push || !st || st === 'unsupported') return null;
+  const toggle = async () => { setBusy(true); try { setSt(st === 'on' ? await pushDisable() : await pushEnable()); } catch (e) { toast.error(e); } finally { setBusy(false); } };
+  return <label className="flex items-center gap-2 text-sm cursor-pointer">
+    <input type="checkbox" className="accent-indigo-500 w-4 h-4" checked={st === 'on'} disabled={busy || st === 'denied'} onChange={toggle} />
+    <span>{STR.pushDevice}{st === 'denied' && <span className="text-ink-muted"> ({STR.pushDenied})</span>}</span>
+  </label>;
+}
 const MAIL_EVENTS = [['added', STR.prefAdded], ['unavailable', STR.prefUnavailable], ['processed', STR.prefProcessed], ['bug_fixed', STR.prefBugFixed], ['acknowledged', STR.prefAcknowledged], ['in_progress', STR.prefInProgress], ['received', STR.prefReceived]];
 function MailPrefs({ me, setMe }) {
   const toast = useToast(); const [open, setOpen] = useState(false); const [busy, setBusy] = useState(null);
@@ -196,6 +208,11 @@ function MailPrefs({ me, setMe }) {
     </button>
     {open && <div className="mt-2 space-y-1.5">
       <p className="text-xs text-ink-muted">{STR.mailPrefsHelp}</p>
+      <label className="flex items-center gap-2 text-sm cursor-pointer">
+        <input type="checkbox" className="accent-indigo-500 w-4 h-4" checked={me.expiry_reminders !== false} disabled={busy === 'expiry'} onChange={async () => { setBusy('expiry'); try { const r = await put('/me/mail-prefs', { expiry: me.expiry_reminders === false }); setMe({ ...me, ...r }); } catch (e) { toast.error(e); } finally { setBusy(null); } }} />
+        <span>{STR.prefExpiry}</span>
+      </label>
+      <PushToggle />
       {MAIL_EVENTS.map(([k, label]) => <label key={k} className="flex items-center gap-2 text-sm cursor-pointer">
         <input type="checkbox" className="accent-indigo-500 w-4 h-4" checked={!!prefs[k]} disabled={busy === k} onChange={() => toggle(k)} />
         <span>{label}</span>

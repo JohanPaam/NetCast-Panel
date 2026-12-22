@@ -1,5 +1,44 @@
 # Historique des versions — NetCast
 
+## [3.21.0] — 2026-12-23 — Espace client : test de connexion, rappels d'expiration complétés, reprise de lecture
+
+### Page « Tester ma connexion » (désactivée par défaut)
+À activer dans **Système → Paramètres → Espace client → « Page Tester ma connexion »**. Un bouton apparaît alors en haut de l'espace client.
+
+- Le client lance le test. La page mesure, serveur après serveur, le temps de réponse et le débit de téléchargement vers chaque serveur de diffusion qui peut le servir.
+- Résultat en clair : « Votre connexion suffit pour la HD » (10 Mbit/s ou plus), « est limite » (5 à 10) ou « est insuffisante », avec un conseil court (Wi-Fi, 4G, VPN). Le verdict se fait sur le meilleur serveur.
+- Le client ne voit ni nom ni adresse : « Serveur 1 », « Serveur 2 ». Les mesures passent par les adresses publiques déjà utilisées pour la lecture.
+- Limites contre l'abus : 10 secondes et 25 Mo par mesure, 5 tests par heure et par compte, un seul test à la fois par compte, une seule mesure par serveur et par test. Un serveur proche de sa limite (même seuil que le tableau de capacité, 85 % par défaut) refuse la mesure : il est affiché « occupé, non mesuré ».
+- **Pour le support** : les 20 derniers tests d'un client sont dans la fiche de sa line (bouton « Liens / sorties »), avec le vrai nom des serveurs, le débit et le temps de réponse.
+
+### Rappels d'expiration : complétés
+Les rappels par e-mail existaient déjà (Système → Paramètres → E-mail → « Rappels d'expiration automatiques »). Ils ont été complétés, pas refaits. Ils restent désactivés tant que vous ne les activez pas.
+
+- **Paliers par défaut : 7, 3 et 1 jours** (au lieu de 30 et 7). Vos paliers ne sont pas modifiés si vous aviez déjà activé les rappels ou changé la valeur.
+- **Message le jour de l'expiration**, avec son propre gabarit (dans « Composer l'e-mail », choisir « Le jour de l'expiration »).
+- **Notification sur l'appareil du client**, en plus de l'e-mail : le client l'active dans son espace (« Recevoir aussi le rappel en notification sur cet appareil »). Sur iPhone, il faut d'abord ajouter l'espace client à l'écran d'accueil.
+- **Un seul envoi par palier et par abonnement.** Un renouvellement (nouvelle date de fin) remet les paliers à zéro. Avant, un palier déjà envoyé restait bloqué 60 jours même après renouvellement.
+- **Les essais ne sont plus prévenus**, sauf si vous cochez « Prévenir aussi les essais ».
+- **Désinscription** : lien en bas de chaque e-mail, et case « Rappel avant la fin de mon abonnement » dans l'espace client.
+- Nouvelles variables du gabarit : `{name}` (nom du client), `{renew_url}` (lien de renouvellement réglé dans l'onglet Espace client, sinon l'adresse de l'espace client), `{days_text}` (« dans 3 jours », « demain », « aujourd'hui »).
+- Envoi étalé (environ 3 messages par seconde). Un envoi échoué est retenté au passage suivant (toutes les 6 heures), sans doublon.
+- **Journal des rappels** sous les réglages : date, line, palier, envoyé ou échec. Un revendeur n'y voit que ses lines.
+- Comme avant : seules les lines avec une adresse e-mail reçoivent un rappel.
+
+### Reprise de lecture et « Continuer à regarder » (désactivée par défaut)
+À activer dans **Système → Paramètres → Espace client → « Reprise de lecture entre appareils »**.
+
+- La position des films et des épisodes est gardée sur le serveur, par line. Le client commence sur son ordinateur et reprend sur son téléphone.
+- Nouvelle rangée « Continuer à regarder » en haut des pages Films et Séries du lecteur web : affiche, barre d'avancement, reprise au clic, croix pour retirer un titre.
+- Vu à plus de 90 % = terminé (avant : 95 %). Pour une série, la rangée propose alors l'épisode suivant.
+- Le lecteur envoie la position toutes les 15 secondes au plus, à la pause et à la fermeture. Le serveur écrit toutes les positions en base en une seule fois, toutes les 30 secondes.
+- Une line ne lit et n'écrit que ses propres positions. Les positions de plus de 6 mois sont effacées.
+- Si le serveur ne répond pas, le navigateur garde sa propre position, comme avant.
+- **Lecteur web seulement.** Les applications (IPTV Smarters, TiviMate…) gardent leur position elles-mêmes : l'API qu'elles utilisent n'a rien pour l'échanger avec le panel.
+
+### Ordre de mise à jour
+**Main puis edges.** Le test de connexion est servi par chaque serveur de diffusion : un edge pas encore à jour est affiché « mesure impossible ». Les rappels et la reprise de lecture ne dépendent que du main.
+
 ## [3.20.0] — 2026-12-22 — Mode événement et format de sortie imposé par serveur
 
 ### Mode événement (rien ne change tant qu'aucun événement n'est créé)

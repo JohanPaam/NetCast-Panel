@@ -7,6 +7,21 @@ import { useAuth } from '../lib/auth.jsx';
 import { useTable, DataTable } from '../components/DataTable.jsx';
 import { Modal, Field, Input, Select, Toggle, MultiSelect, Badge, StatusBadge, PageHeader, useToast, useConfirm, Tabs, Copyable, Textarea } from '../components/ui.jsx';
 
+/** 3.21.0 — tests de connexion faits par le client depuis son espace (20 derniers) : utile pour répondre à un ticket */
+function SpeedTests({ id }) {
+  const [rows, setRows] = useState([]); const [open, setOpen] = useState(false);
+  useEffect(() => { get(`/lines/${id}/speedtests`).then(setRows).catch(() => setRows([])); }, [id]);
+  if (!rows.length) return null;
+  const LV = { ok: ['green', t('suffit pour la HD')], limit: ['yellow', t('limite pour la HD')], bad: ['red', t('insuffisante pour la HD')], none: ['gray', t('mesure impossible')] };
+  return <div className="rounded-lg border border-line bg-bg-3/60 p-3 text-xs">
+    <button className="flex items-center gap-2 w-full text-left" onClick={() => setOpen(!open)}><Activity size={14} /><span className="font-medium">{t('Tests de connexion du client ({0})', rows.length)}</span><Badge color={LV[rows[0].level]?.[0] || 'gray'}>{LV[rows[0].level]?.[1] || rows[0].level}</Badge><span className="text-slate-400 ml-auto">{fmtDate(rows[0].created_at)}</span></button>
+    {open && <ul className="mt-2 space-y-1.5">{rows.map((r) => <li key={r.id} className="border-t border-line pt-1.5">
+      <div className="flex flex-wrap items-center gap-2"><span className="text-slate-400">{fmtDate(r.created_at)}</span><Badge color={LV[r.level]?.[0] || 'gray'}>{LV[r.level]?.[1] || r.level}</Badge></div>
+      <div className="text-slate-300 break-words">{(r.results || []).map((x) => `${x.server} : ${x.error ? t('non mesuré') : `${x.mbps} Mbit/s, ${x.latency_ms} ms`}`).join(' · ')}</div>
+    </li>)}</ul>}
+  </div>;
+}
+
 /** Ajoute N mois calendaires à une date (YYYY-MM-DD) ; base = aujourd'hui si vide ou passée */
 export function plusMonths(dateStr, n) {
   const base = dateStr && new Date(dateStr) > new Date() ? new Date(dateStr) : new Date();
@@ -315,6 +330,7 @@ function LineDetail({ line, onClose }) {
           <div className="text-xs text-slate-400"><div>{t('Expiration :')} <b className="text-slate-200">{fmtDay(line.exp_date) || t('illimitée')}</b>{line.email ? <> · {line.email}</> : <span className="text-amber-400"> · {t('sans e-mail')}</span>}</div></div>
           <div className="flex flex-col gap-1.5"><ExpiryMailButton line={info || line} lastAt={info?.last_expiry_mail_at} small onSent={(r) => setInfo((i) => ({ ...(i || {}), last_expiry_mail_at: r.sent_at }))} /><WelcomeMailButton line={info || line} lastAt={info?.last_welcome_mail_at} small onSent={(r) => setInfo((i) => ({ ...(i || {}), last_welcome_mail_at: r.sent_at }))} /></div>
         </div>
+        <SpeedTests id={line.id} />
         <div><div className="label">{t('Playlist M3U (MPEG-TS)')}</div><Copyable value={out.m3u} /></div>
         <div><div className="label">{t('Playlist M3U (HLS)')}</div><Copyable value={out.m3u_hls} /></div>
         <div className="grid sm:grid-cols-3 gap-3"><div><div className="label">{t('Xtream — URL')}</div><Copyable value={out.xtream.url} /></div><div><div className="label">{t('Username')}</div><Copyable value={out.xtream.username} /></div><div><div className="label">{t('Password')}</div><Copyable value={out.xtream.password} /></div></div>

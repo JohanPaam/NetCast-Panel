@@ -9,6 +9,7 @@ import Reset from './pages/Reset.jsx';
 import Home from './pages/Home.jsx';
 import NewRequest from './pages/NewRequest.jsx';
 import Status from './pages/Status.jsx';
+import SpeedTest from './pages/SpeedTest.jsx';
 // Import paresseux tolérant : un chunk manquant (page ouverte avant une mise à jour du panel) → rechargement de la page une fois
 const lazyRetry = (fn) => lazy(() => fn().catch((e) => { const k = 'sb_chunk_reload'; if (!sessionStorage.getItem(k)) { sessionStorage.setItem(k, '1'); location.reload(); } throw e; }));
 // Lecteur web chargé à la demande (hls.js est volumineux)
@@ -99,6 +100,7 @@ export default function App() {
             <Route path="/" element={<Guard><Home /></Guard>} />
             <Route path="/new" element={<Guard><NewRequest /></Guard>} />
             <Route path="/status" element={<Guard><Status /></Guard>} />
+            <Route path="/speedtest" element={<Guard><SpeedTest /></Guard>} />
             <Route path="/guide" element={<Guard><Lazy><GuidePage /></Lazy></Guard>} />
             <Route path="/watch" element={<Guard><Lazy><WatchLayout /></Lazy></Guard>}>
               <Route index element={<Navigate to="/watch/tv" replace />} />

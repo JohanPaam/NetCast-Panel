@@ -13,7 +13,10 @@ import { sysLog } from '../lib/logger.js';
 import { findLine, lineAuthFailed, lineContent, lineStatus, invalidateLine } from '../services/lineAuth.js';
 import { searchMovie, searchSeries } from '../services/tmdbService.js';
 import { KINDS, BUG_TYPE_LABELS, sendRequestMail, sendAdminNotify, sendDiscordNotify, requestTitle, MAIL_EVENTS, mailPrefs } from '../services/clientMail.js';
-import { notify } from '../services/push.js';
+import { notify, vapidPublicKey, ensureVapid, subscribeLine, unsubscribeLine } from '../services/push.js';
+import { unsubSig } from '../services/mailer.js';
+import { onlineServers, serverBaseUrl } from '../services/loadBalancer.js';
+import { speedVerdict, cleanMeasure, SPEED_MAX_MS, SPEED_MAX_BYTES, SPEED_PER_HOUR } from '../lib/clientRules.js';
 import { sha256, randomToken } from '../lib/crypto.js';
 import { sendResetMail, resolveMailConfig } from '../services/mailer.js';
 import { portalUrl } from '../services/clientMail.js';
@@ -39,6 +42,7 @@ export function lineMe(line) {
     username: line.username, email: line.email || '', exp_date: line.exp_date, days_left: daysLeft(line.exp_date), max_connections: line.max_connections,
     status: lineStatus(line), created_at: line.created_at,
     mail_prefs: mailPrefs(line), low_latency_mode: !!line.low_latency_mode,
+    expiry_reminders: line.mail_prefs?.expiry !== false, // 3.21.0 — rappels d'expiration : le client peut se désinscrire
   };
 }
 
@@ -81,6 +85,8 @@ export default async function clientPortalRoutes(app) {
   const baseConfig = async (req) => ({
     panel_name: getSetting('panel_name', 'NetCast'),
     portal_enabled: portalEnabled(),
+    speedtest: getSetting('client_speedtest_enabled', false) === true, resume_sync: getSetting('client_resume_sync', false) === true, // 3.21.0
+    push: getSetting('notify_push_enabled', true) !== false && getSetting('expiry_push_enabled', true) !== false,
     contact_email: String(getSetting('client_portal_contact_email', '') || ''),
     renew_url: String(getSetting('client_portal_renew_url', '') || ''),
     notice: String(getSetting('client_portal_notice', '') || ''),
@@ -173,10 +179,64 @@ export default async function clientPortalRoutes(app) {
     const b = req.body || {}; const prefs = {};
     for (const ev of MAIL_EVENTS) if (b[ev] !== undefined) prefs[ev] = b[ev] === true || b[ev] === 'true' || b[ev] === 1;
     const merged = { ...mailPrefs(req.line), ...prefs };
+    // 3.21.0 — rappels d'expiration : activés sauf désinscription (gardée telle quelle si la requête n'en parle pas)
+    if (b.expiry !== undefined ? !(b.expiry === true || b.expiry === 'true' || b.expiry === 1) : req.line.mail_prefs?.expiry === false) merged.expiry = false;
     const row = await one('UPDATE lines SET mail_prefs=$2, updated_at=now() WHERE id=$1 RETURNING *', [req.line.id, JSON.stringify(merged)]);
     await invalidateLine(req.line, row).catch(() => {});
     return lineMe(row);
   });
+
+  // ---------- rappels d'expiration : désinscription par le lien de l'e-mail (3.21.0) ----------
+  app.get('/unsubscribe/:id/:sig', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const id = Number(req.params.id); const page = (msg) => reply.type('text/html; charset=utf-8').send(`<!doctype html><html lang="fr"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font-family:sans-serif;max-width:480px;margin:15vh auto;padding:0 20px;text-align:center"><p>${msg}</p></body></html>`);
+    if (!Number.isInteger(id) || req.params.sig !== unsubSig(id)) return page('Lien invalide.');
+    const row = await one(`UPDATE lines SET mail_prefs = COALESCE(mail_prefs, '{}'::jsonb) || '{"expiry": false}'::jsonb WHERE id=$1 RETURNING *`, [id]);
+    if (row) await invalidateLine(row).catch(() => {});
+    return page('C\'est noté : vous ne recevrez plus de rappel d\'expiration. Vous pouvez les réactiver dans votre espace client.');
+  });
+
+  // ---------- notifications sur l'appareil du client (3.21.0) : mêmes clés et même envoi que le panel ----------
+  app.get('/push/key', { preHandler: clientAuth }, async () => { await ensureVapid().catch(() => {}); return { key: vapidPublicKey() }; });
+  app.post('/push/subscribe', { preHandler: clientAuth, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    try { await subscribeLine(req.line.id, req.body?.subscription, req.headers['user-agent']); return { ok: true }; } catch (e) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/push/unsubscribe', { preHandler: clientAuth }, async (req) => { await unsubscribeLine(req.line.id, String(req.body?.endpoint || '')); return { ok: true }; });
+
+  // ---------- test de connexion (3.21.0) ----------
+  // Le client mesure latence et débit vers chaque serveur de diffusion qui peut le servir. Ici : démarrage (limites) et résultat.
+  // La mesure elle-même (/speedtest/:token/ping et /data) est servie par chaque serveur : voir clientPlayRoutes.
+  const speedToken = async (t) => { if (!/^[a-f0-9]{32}$/.test(String(t || ''))) return null; const raw = await redis.get(`cp:speed:tok:${t}`); return raw ? JSON.parse(raw) : null; };
+  app.post('/speedtest/start', { preHandler: clientAuth, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    if (getSetting('client_speedtest_enabled', false) !== true) return reply.code(403).send({ error: 'Test de connexion désactivé' });
+    if (lineStatus(req.line) !== 'Active') return reply.code(403).send({ error: 'Abonnement inactif' });
+    const id = req.line.id;
+    // un seul test à la fois par compte, 5 par heure
+    if (!(await redis.set(`cp:speed:run:${id}`, '1', 'EX', 90, 'NX'))) return reply.code(429).send({ error: 'Un test est déjà en cours' });
+    const n = await redis.incr(`cp:speed:n:${id}`); if (n === 1) await redis.expire(`cp:speed:n:${id}`, 3600);
+    if (n > SPEED_PER_HOUR) { await redis.del(`cp:speed:run:${id}`); const ttl = await redis.ttl(`cp:speed:n:${id}`); return reply.code(429).send({ error: `Limite de ${SPEED_PER_HOUR} tests par heure atteinte. Réessayez dans ${Math.max(1, Math.ceil(ttl / 60))} min.` }); }
+    // serveurs de diffusion qui peuvent servir ce client (en ligne, joignables) ; line forcée sur un serveur : celui-là seulement
+    let servers = (await onlineServers()).filter((s) => s.online && !s.timeshift_only && !(s.reach && !s.reach.ok));
+    if (req.line.forced_server_id && servers.some((s) => s.id === req.line.forced_server_id)) servers = servers.filter((s) => s.id === req.line.forced_server_id);
+    servers = servers.slice(0, 6);
+    if (!servers.length) { await redis.del(`cp:speed:run:${id}`); return reply.code(503).send({ error: 'Aucun serveur disponible pour le test' }); }
+    const token = randomToken(16);
+    await redis.set(`cp:speed:tok:${token}`, JSON.stringify({ line_id: id, servers: servers.map((s) => s.id) }), 'EX', 180);
+    // le client ne reçoit ni nom ni adresse interne : « Serveur 1 », « Serveur 2 », et l'adresse publique déjà utilisée pour la lecture
+    return { token, max_ms: SPEED_MAX_MS, max_bytes: SPEED_MAX_BYTES, servers: servers.map((s, i) => ({ n: i + 1, url: `${serverBaseUrl(s).replace(/\/$/, '')}/client/api/speedtest/${token}` })) };
+  });
+  app.post('/speedtest/result', { preHandler: clientAuth }, async (req, reply) => {
+    const t = await speedToken(req.body?.token);
+    if (!t || t.line_id !== req.line.id) return reply.code(400).send({ error: 'Test expiré, relancez-le' });
+    const got = Array.isArray(req.body?.results) ? req.body.results : [];
+    const results = t.servers.map((sid, i) => ({ server_id: sid, ...cleanMeasure(got[i]) }));
+    const v = speedVerdict(results);
+    await query('INSERT INTO line_speedtests (line_id, level, mbps, latency_ms, results) VALUES ($1,$2,$3,$4,$5)', [req.line.id, v.level, v.mbps, v.latency_ms, JSON.stringify(results)]);
+    await query('DELETE FROM line_speedtests WHERE line_id=$1 AND id NOT IN (SELECT id FROM line_speedtests WHERE line_id=$1 ORDER BY created_at DESC LIMIT 20)', [req.line.id]);
+    await redis.del(`cp:speed:tok:${req.body.token}`, `cp:speed:run:${req.line.id}`);
+    return { ...v, results: results.map((r, i) => ({ n: i + 1, latency_ms: r.latency_ms, mbps: r.mbps, error: r.error })) };
+  });
+  // ---------- fin test de connexion ----------
+
 
   /** Mode faible latence : le client active / désactive le préchargement réduit (défini par l'admin dans les paramètres) */
   app.put('/me/low-latency', { preHandler: clientAuth }, async (req) => {

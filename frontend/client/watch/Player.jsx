@@ -5,7 +5,7 @@ import Hls from 'hls.js';
 import { AlertTriangle, Loader2, Maximize, Minimize, Pause, Play, RotateCw, SkipBack, SkipForward, Volume2, VolumeX, Captions } from 'lucide-react';
 import { STR } from '../strings.js';
 import { get } from '../lib/api.js';
-import { fmtTime, getVolume, saveVolume, setResume, browserCaps } from './lib.js';
+import { fmtTime, getVolume, saveVolume, setResume, flushResume, browserCaps } from './lib.js';
 import { shiftVtt } from './pure.js';
 
 const S = STR.watch;
@@ -109,6 +109,7 @@ function Player({ play, startAt = 0, resumeKey, onEnded, onNext, onPrev, onKeyNa
   }, [session, play?.token]);
   // Intro VOD (clip façon Netflix) : jouée avant le film / épisode, uniquement depuis le début (pas sur une reprise) et hors live
   const introRef = useRef(null);
+  useEffect(() => () => flushResume(), []); // fermeture du lecteur : dernière position envoyée sans attendre
   const wantIntro = !!intro && !live && (startAt || 0) <= 0;
   const [introDone, setIntroDone] = useState(!wantIntro);
 
@@ -203,7 +204,8 @@ function Player({ play, startAt = 0, resumeKey, onEnded, onNext, onPrev, onKeyNa
     const onPlaying = () => { setStatus('playing'); retriesRef.current = 0; };
     const onWaiting = () => setStatus((s) => (s === 'playing' ? 'loading' : s));
     const onVol = () => { setMuted(v.muted); setVol(v.volume); saveVolume(v.volume, v.muted); };
-    const onPause = () => setPaused(true); const onPlay = () => setPaused(false);
+    // 3.21.0 — à la pause, la position part tout de suite au serveur (reprise sur un autre appareil)
+    const onPause = () => { setPaused(true); if (resumeKey && !live && v.currentTime > 0) setResume(resumeKey, offset + v.currentTime, vodDur || v.duration || 0, true); }; const onPlay = () => setPaused(false);
     const onTime = () => {
       const t = v.currentTime || 0; setCur(t);
       if (!session && v.duration && isFinite(v.duration)) setProduced(v.duration);

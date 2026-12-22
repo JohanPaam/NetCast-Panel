@@ -23,6 +23,9 @@ import { archiveHours } from '../lib/epgWindow.js';
 import { archiveRanges, replayCovered, replayRefusal, chooseSegments, replayPlaylist } from '../lib/replay.js';
 import { archiveTimes } from '../services/archiveIndex.js';
 import { countLaunch } from '../services/watchStats.js';
+import { saveProgress, removeProgress, continueFor } from '../services/progress.js';
+import { cleanProgress, SPEED_MAX_MS, SPEED_MAX_BYTES } from '../lib/clientRules.js';
+import { capacityState } from '../lib/alertRules.js';
 import { probeVodFile, vodKindFor, vodKindByContainer, normCaps } from '../services/vodProbe.js';
 import { webVodDir, currentVodDir } from '../services/webVod.js';
 import * as sm from '../services/streamManager.js';
@@ -349,6 +352,25 @@ export async function clientCatalogRoutes(app) {
   });
 
   // ---------- POST /play : décision du mode de lecture + jeton ----------
+  // ---------- reprise de lecture (3.21.0) ----------
+  // Position des films / épisodes gardée côté serveur, par line : elle suit le client d'un appareil à l'autre.
+  // Une line ne lit et n'écrit que SES positions : le numéro de line vient toujours du jeton de connexion (req.line.id).
+  const resumeOn = () => getSetting('client_resume_sync', false) === true;
+  app.get('/progress', { preHandler: clientAuth }, async (req) => (resumeOn() ? continueFor(req.line.id, await lineContent(req.line)) : { enabled: false, items: [], positions: [] }));
+  app.post('/progress', { preHandler: clientAuth, config: { rateLimit: { max: 40, timeWindow: '1 minute' } } }, async (req, reply) => {
+    if (!resumeOn()) return { ok: false };
+    const p = cleanProgress(req.body); if (!p) return err(reply, 400, 'Position invalide');
+    await saveProgress(req.line.id, p); // dans Redis ; écrit en base par lot (services/progress.js)
+    return { ok: true };
+  });
+  app.delete('/progress/:kind/:id', { preHandler: clientAuth }, async (req, reply) => {
+    const p = cleanProgress({ kind: req.params.kind, id: req.params.id, pos: 0 }); if (!p) return err(reply, 400, 'Titre invalide');
+    await removeProgress(req.line.id, p.kind, p.id);
+    return { ok: true };
+  });
+  // ---------- fin reprise de lecture ----------
+
+
   app.post('/play', { preHandler: clientAuth }, async (req, reply) => {
     const line = req.line; const b = req.body || {};
     const type = String(b.type || ''); const id = toInt(b.id);
@@ -435,6 +457,37 @@ export async function clientCatalogRoutes(app) {
 //  Lecture par jeton — main ET edges
 // ============================================================
 export async function clientPlayRoutes(app) {
+  // ---------- test de connexion : mesure (3.21.0) ----------
+  // Servie par CHAQUE serveur de diffusion, avec le jeton remis au client connecté par le main (3 min, une mesure par serveur).
+  // Données sans intérêt (aléatoires : non compressibles). Limites : 10 s et 25 Mo ; refus si ce serveur est proche de sa limite.
+  const speedToken = async (t) => { if (!/^[a-f0-9]{32}$/.test(String(t || ''))) return null; const raw = await redis.get(`cp:speed:tok:${t}`); const v = raw ? JSON.parse(raw) : null; return v && v.servers.includes(config.serverId) ? v : null; };
+  const SPEED_CHUNK = crypto.randomBytes(64 * 1024);
+  app.get('/speedtest/:token/ping', async (req, reply) => {
+    if (!(await speedToken(req.params.token))) return reply.code(403).send({ error: 'Jeton invalide' });
+    if ((await redis.incr(`cp:speed:ping:${req.params.token}:${config.serverId}`)) > 8) return reply.code(429).send({ error: 'Trop de requêtes' });
+    await redis.expire(`cp:speed:ping:${req.params.token}:${config.serverId}`, 180);
+    return reply.header('Cache-Control', 'no-store').send({ ok: true });
+  });
+  app.get('/speedtest/:token/data', async (req, reply) => {
+    if (!(await speedToken(req.params.token))) return reply.code(403).send({ error: 'Jeton invalide' });
+    if (!(await redis.set(`cp:speed:used:${req.params.token}:${config.serverId}`, '1', 'EX', 180, 'NX'))) return reply.code(429).send({ error: 'Mesure déjà faite sur ce serveur' });
+    // serveur déjà proche de sa limite (même seuil que le tableau de capacité) : pas de trafic de test en plus
+    const me = (await onlineServers().catch(() => [])).find((s) => s.id === config.serverId);
+    if (me && ['near', 'full'].includes(capacityState(me, { clients: me.clients, net_out_bps: me.net_out }, Number(getSetting('alerts_limit_pct', 85)) || 85).state)) return reply.code(503).send({ error: 'Serveur occupé', busy: true });
+    reply.hijack(); const res = reply.raw; const t0 = Date.now(); let sentBytes = 0, closed = false;
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'X-Accel-Buffering': 'no' });
+    res.on('close', () => { closed = true; });
+    const pump = () => {
+      while (!closed) {
+        if (sentBytes >= SPEED_MAX_BYTES || Date.now() - t0 >= SPEED_MAX_MS) return res.end();
+        sentBytes += SPEED_CHUNK.length;
+        if (!res.write(SPEED_CHUNK)) return res.once('drain', pump); // on attend le client : jamais de mémoire tampon qui gonfle
+      }
+    };
+    pump();
+  });
+  // ---------- fin mesure ----------
+
   // Intro VOD (clip public, joué par le lecteur web avant un film / épisode) — supporte les requêtes Range
   app.get('/vod-intro.mp4', async (req, reply) => {
     const file = path.join(config.dataDir, 'intro', 'intro.mp4');

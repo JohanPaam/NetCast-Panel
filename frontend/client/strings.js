@@ -163,6 +163,9 @@ export const STR = {
   prefAcknowledged: 'Demande prise en charge',
   prefInProgress: 'En cours de traitement',
   prefReceived: 'Accusé de réception à chaque nouvelle demande',
+  prefExpiry: 'Rappel avant la fin de mon abonnement',
+  pushDevice: 'Recevoir aussi le rappel en notification sur cet appareil',
+  pushDenied: 'notifications bloquées dans le navigateur',
 
   // Mode faible latence
   lowLatency: {
@@ -195,7 +198,30 @@ export const STR = {
     none: 'Aucun service publié pour le moment.',
     unavailable: 'Statut indisponible',
   },
+  speed: {
+    tab: 'Tester ma connexion',
+    title: 'Tester ma connexion',
+    sub: 'Mesure le temps de réponse et le débit entre votre appareil et nos serveurs de diffusion.',
+    disabled: 'Le test de connexion n\'est pas disponible pour le moment.',
+    start: 'Lancer le test', running: 'Test en cours…', again: 'Relancer le test',
+    limits: 'Un test dure moins d\'une minute. 5 tests par heure au plus.',
+    waiting: 'en attente', measuring: 'mesure…', busy: 'serveur occupé, non mesuré', failed: 'mesure impossible',
+    server: (n) => `Serveur ${n}`,
+    best: (mbps, ms) => `Meilleur débit mesuré : ${mbps} Mbit/s${ms != null ? ` · temps de réponse ${ms} ms` : ''}`,
+    levels: { ok: 'Votre connexion suffit pour la HD', limit: 'Votre connexion est limite pour la HD', bad: 'Votre connexion est insuffisante pour la HD', none: 'La mesure n\'a pas pu être faite' },
+    advice: {
+      none: '',
+      wifi: 'En Wi-Fi, rapprochez-vous de votre box ou branchez l\'appareil avec un câble, et coupez les autres téléchargements de la maison.',
+      wifi_or_mobile: 'En Wi-Fi, rapprochez-vous de votre box. En 4G / 5G, le débit change selon l\'endroit et l\'heure : réessayez ailleurs ou plus tard.',
+      vpn: 'Le temps de réponse est élevé. Si vous utilisez un VPN, essayez sans, ou choisissez un pays plus proche.',
+      retry: 'Réessayez dans quelques minutes. Si le problème continue, contactez-nous.',
+    },
+  },
   watch: {
+    continueTitle: 'Continuer à regarder',
+    continueNext: 'épisode suivant',
+    continueLeft: (t) => `reste ${t}`,
+    continueRemove: 'Retirer de la liste',
     cta: 'Lecteur WEB (TV & VOD)',
     skipIntro: 'Passer l\'intro',
     tracks: 'Audio et sous-titres',
