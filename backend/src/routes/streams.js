@@ -627,7 +627,7 @@ async function syncServers(id, { force = false } = {}) {
   return { started, stopped, targets, running };
 }
 /** Arrêt administratif : marque admin_stopped (aucun relance automatique) et coupe le flux sur TOUS les serveurs qui le diffusent. */
-async function stopAnywhere(id, { admin = true } = {}) {
+export async function stopAnywhere(id, { admin = true } = {}) {
   id = Number(id);
   if (admin) await query('UPDATE streams SET admin_stopped=true WHERE id=$1', [id]);
   let stopped = false;

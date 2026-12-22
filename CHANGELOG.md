@@ -1,5 +1,42 @@
 # Historique des versions — NetCast
 
+## [3.20.0] — 2026-12-22 — Mode événement et format de sortie imposé par serveur
+
+### Mode événement (rien ne change tant qu'aucun événement n'est créé)
+Nouvelle page **Infrastructure → Événements** : programmez un match à l'avance.
+
+Un événement a un nom, un début, une fin, et jusqu'à trois actions :
+- **Chaînes à démarrer** 10 minutes avant le début (délai réglable), sur les serveurs choisis ou sur leurs serveurs habituels. Elles restent allumées pendant tout l'événement, même si elles sont « à la demande ».
+- **Lines à activer** pendant l'événement (line de délestage). Seules les lines désactivées sont proposées.
+- **Serveurs à ajouter à la répartition de charge** pendant l'événement (serveurs désactivés en temps normal).
+
+15 minutes après la fin (délai réglable, pour les prolongations), tout revient à l'état d'avant :
+- Seul ce que l'événement a changé est remis. Une line ou un serveur déjà activé avant l'événement n'est pas touché.
+- Une line, un serveur ou une chaîne modifié à la main pendant l'événement est laissé tel quel, et le journal le signale.
+- **Les lecteurs en cours ne sont pas coupés.** Un serveur retiré ne reçoit plus de nouveaux lecteurs ; ceux qui y sont continuent. Une line n'accepte plus de nouvel appareil ; elle n'est désactivée que quand ses lecteurs sont partis, ou au bout de 2 heures. (Désactiver une line à la main coupe toujours ses lecteurs en 10 secondes, comme avant.)
+- Les chaînes à la demande s'éteignent seules quand plus personne ne les regarde. Les chaînes permanentes restent allumées. Une chaîne qui était arrêtée par un administrateur est arrêtée de nouveau quand elle n'a plus de spectateur.
+
+Boutons : **Démarrer maintenant**, **Terminer maintenant**, **Prolonger de 30 min**. Un événement se modifie tant qu'il n'a pas commencé.
+
+Deux événements qui se chevauchent sur la même chaîne, line ou serveur : la ressource reste active jusqu'à la fin du dernier.
+Un redémarrage ou une mise à jour du panel pendant un événement ne le perd pas et ne refait pas ce qui est déjà fait.
+Chaque action est écrite dans le journal de l'événement et dans **Logs → Système**. Si les alertes Discord (3.19.0) sont activées, elle est aussi annoncée dans le salon d'alertes.
+
+Limites à connaître :
+- Si une chaîne impose une liste de serveurs, elle n'est démarrée que sur ceux de cette liste.
+- Le maintien des chaînes à la demande suppose un délai d'arrêt à la demande d'au moins 30 secondes (60 par défaut).
+- Un événement dure 48 heures au plus.
+
+### Format de sortie imposé par serveur
+Fiche d'un serveur → onglet **Avancé** → « Format de sortie imposé » : Automatique (par défaut), .ts ou .m3u8.
+- Un lecteur envoyé sur ce serveur reçoit ce format pour les chaînes en direct, même s'il en a demandé un autre.
+- Le .ts donne moins de retard, mais coûte plus de CPU sur le serveur et désactive la qualité adaptative.
+- Une line limitée à un seul format garde le sien : la règle de la line passe avant celle du serveur. Les lines restreamers restent en .ts.
+- Sans effet sur les films, les séries et le lecteur web.
+
+### Mise à jour
+**Main puis edges.** La mise à jour du main ajoute une table et une colonne à la base (quelques secondes). Tant qu'un edge n'est pas à jour, le format imposé ne s'applique pas aux lecteurs qui arrivent directement sur cet edge.
+
 ## [3.19.0] — 2026-12-22 — Alertes Discord et tableau de capacité
 
 ### Alertes Discord (désactivées par défaut)

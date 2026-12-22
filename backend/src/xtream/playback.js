@@ -16,7 +16,7 @@ import { request as undiciRequest } from 'undici';
 import { config } from '../config.js';
 import { one } from '../db/pool.js';
 import { redis, CONN_TTL, ttlCache } from '../lib/redis.js';
-import { findLine, checkLineAccess, resolveOutput, lineIsFull, showRefusalVideo, touchConnection, endConnection, lineContent, lineAuthFailed, lineStatus, touchLastAccess } from '../services/lineAuth.js';
+import { findLine, checkLineAccess, resolveOutput, serverOutput, lineIsFull, showRefusalVideo, touchConnection, endConnection, lineContent, lineAuthFailed, lineStatus, touchLastAccess } from '../services/lineAuth.js';
 import * as sm from '../services/streamManager.js';
 import { pickServer, pickVodServer, serverBaseUrl, onlineServers } from '../services/loadBalancer.js';
 import { countLaunch } from '../services/watchStats.js';
@@ -179,7 +179,13 @@ export default async function playbackRoutes(app) {
     const { server, local, offline } = await pickServer(stream, req, line);
     if (offline) { await logPlayback(line, `stream #${id} : serveur(s) imposé(s) hors ligne`, req); return substitute('down', 503, `stream #${id} : serveur(s) hors ligne`); }
     const qs = /^\d$/.test(String(req.query?.q ?? '')) ? `?q=${req.query.q}` : ''; // qualité demandée : conservée dans la redirection
-    if (!local) return reply.redirect(req.playToken ? `${serverBaseUrl(server, req)}/play/${req.playToken.token}/${id}.${ext}${qs}` : `${serverBaseUrl(server, req)}/live/${line.username}/${line.password}/${id}.${ext}${qs}`, 302);
+    // 3.20.0 — format de sortie imposé par le serveur choisi (fiche du serveur) : le lecteur reçoit ce format, même s'il en a demandé un autre.
+    // La restriction de la line (plus haut) passe avant, et un restreamer reste en .ts.
+    const fo = serverOutput(line, server, ext, !!line.is_restreamer && getSetting('restreamer_force_ts', true) !== false);
+    if (!local) return reply.redirect(req.playToken ? `${serverBaseUrl(server, req)}/play/${req.playToken.token}/${id}.${fo}${qs}` : `${serverBaseUrl(server, req)}/live/${line.username}/${line.password}/${id}.${fo}${qs}`, 302);
+    // même conversion que pour une line limitée à un format (3.13.3) : .ts → playlist par redirection ; .m3u8 → flux continu à la même adresse
+    if (fo !== ext && fo === 'm3u8') return reply.redirect(req.raw.url.replace(/\.ts(?=\?|$)/, '.m3u8'));
+    ext = fo;
 
     // flux continu : toujours vérifié dans Redis (le cache local de 10 s laissait repartir sans fiche une chaîne quittée puis rouverte aussitôt)
     const conn = await touchConnection(line, req, { type: 'live', id, container: ext }, { force: ext === 'ts', fullChecked: true });

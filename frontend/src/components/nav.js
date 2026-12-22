@@ -47,6 +47,7 @@ export const NAV = [
   { label: t('Infrastructure'), icon: Server, items: [
     { to: '/servers', label: t('Serveurs'), icon: Server, perm: 'servers_manage' },
     { to: '/capacity', label: t('Capacité'), icon: Gauge, perm: 'servers_manage' },
+    { to: '/events', label: t('Événements'), icon: CalendarDays, perm: 'servers_manage' },
     { to: '/load-balancing', label: t('Load Balancing'), icon: Scale, role: 'admin', perm: 'servers_manage' },
     { to: '/processes', label: t('Process Monitor'), icon: Cpu, role: 'admin', perm: 'servers_manage' },
     { to: '/transcode-profiles', label: t('Transcode Profiles'), icon: SlidersHorizontal, role: 'superadmin' },

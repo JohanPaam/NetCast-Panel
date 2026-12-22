@@ -63,3 +63,6 @@ jobs:
       - name: Alertes et capacité — requêtes sur une vraie base
         working-directory: backend
         run: node test/relais/sql.mjs
+      - name: Mode événement — déroulé complet sur une vraie base
+        working-directory: backend
+        run: node test/relais/events.mjs

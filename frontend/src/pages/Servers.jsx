@@ -8,7 +8,7 @@ import { useRealtime } from '../lib/ws.js';
 import { Modal, Field, Input, Textarea, Select, Toggle, Badge, StatusBadge, PageHeader, useToast, useConfirm, Tabs } from '../components/ui.jsx';
 import { AddServerModal, ServerSetupWizard, LimitBar } from '../components/ServerOnboarding.jsx';
 
-const EMPTY = { name: '', type: 'edge', host: '', http_port: 80, https_port: 443, ssh_host: '', ssh_port: 22, ssh_user: 'root', ssh_password: '', ssh_key: '', ssh_key_passphrase: '', max_clients: 0, max_bandwidth_mbps: 0, weight: 1, enabled: true, domains: [], private_ip: '', timeshift_only: false, proxied: false, geoip_countries: [], geoip_priority: 'low', geo_lb: false, network_speed_mbps: 1000, https_enabled: false, rtmp_port: 1935, http_ports: '', https_ports: '', network_interface: '', on_demand: false };
+const EMPTY = { forced_output: '', name: '', type: 'edge', host: '', http_port: 80, https_port: 443, ssh_host: '', ssh_port: 22, ssh_user: 'root', ssh_password: '', ssh_key: '', ssh_key_passphrase: '', max_clients: 0, max_bandwidth_mbps: 0, weight: 1, enabled: true, domains: [], private_ip: '', timeshift_only: false, proxied: false, geoip_countries: [], geoip_priority: 'low', geo_lb: false, network_speed_mbps: 1000, https_enabled: false, rtmp_port: 1935, http_ports: '', https_ports: '', network_interface: '', on_demand: false };
 
 export default function Servers() {
   const { hasRole } = useAuth(); const sa = hasRole('superadmin');
@@ -162,6 +162,9 @@ function ServerEditor({ edit, setEdit, save, onReload }) {
       {num('weight', t('Poids (load balancing)'), t('Plus le poids est élevé, plus le serveur reçoit de lecteurs en mode « ordre »'))}
     </div>}
     {tab === 'advanced' && <div className="grid sm:grid-cols-2 gap-4">
+      <Field label={t('Format de sortie imposé')} hint={t('Format des chaînes en direct pour les lecteurs envoyés sur ce serveur, même s\'ils en demandent un autre. Le .ts donne moins de retard, mais coûte plus de CPU sur le serveur et désactive la qualité adaptative. Une line limitée à un seul format garde le sien ; les restreamers restent en .ts. Sans effet sur les films, les séries et le lecteur web.')} className="sm:col-span-2">
+        <Select value={edit.forced_output || ''} onChange={set('forced_output')} options={[{ value: '', label: t('Automatique (format demandé par le lecteur)') }, { value: 'ts', label: '.ts' }, { value: 'm3u8', label: '.m3u8' }]} />
+      </Field>
       {edit.id && <Field label={t('Segments HLS en RAM (tmpfs, Mo)')} hint={t('Compter ~30 Mo par flux en cours (segments 6 s, 5 Mbps). Par défaut la moitié de la RAM (un tmpfs ne consomme que ce qui y est écrit). Appliqué à chaud sans couper les flux.')} className="sm:col-span-2"><div className="flex gap-2"><Input type="number" value={edit.hls_tmpfs_mb ?? ''} onChange={set('hls_tmpfs_mb')} placeholder="ex. 3000" /><button type="button" className="btn-secondary whitespace-nowrap" disabled={busy || !edit.hls_tmpfs_mb} onClick={applyTmpfs}>{t('Appliquer')}</button></div></Field>}
       <Out when="advanced" />
       <div className="sm:col-span-2 border-t border-line pt-3 text-sm font-medium">{t('GeoIP')}</div>

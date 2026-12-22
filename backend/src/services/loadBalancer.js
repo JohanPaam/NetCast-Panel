@@ -23,7 +23,7 @@ export async function onlineServers() {
   return refreshing;
 }
 async function loadServers() {
-  const rows = await many(`SELECT id, name, type, host, http_port, https_port, max_clients, max_bandwidth_mbps, weight, enabled, status, stats, timeshift_only, geoip_countries, geoip_priority, geo_lb, https_enabled, domains FROM servers WHERE enabled = true ORDER BY weight DESC, id`);
+  const rows = await many(`SELECT id, name, type, host, http_port, https_port, max_clients, max_bandwidth_mbps, weight, enabled, status, stats, timeshift_only, geoip_countries, geoip_priority, geo_lb, https_enabled, domains, forced_output FROM servers WHERE enabled = true ORDER BY weight DESC, id`);
   const servers = [];
   const pipe = redis.pipeline(); for (const s of rows) pipe.hgetall(`server:${s.id}:stats`).hgetall(`server:${s.id}:reach`);
   const res = await pipe.exec();

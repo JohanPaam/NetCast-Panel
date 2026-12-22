@@ -137,6 +137,18 @@ export async function lineIsFull(line, req) {
 }
 const logFull = async (line, max, ip) => { if (await redis.set(`slog:full:${line.id}`, '1', 'EX', 60, 'NX')) sysLog('security', `Line ${line.username} : limite de ${max} connexion(s) atteinte (${ip})`, { level: 'warn', meta: { line_id: line.id, ip } }); };
 
+/**
+ * 3.20.0 — format de sortie imposé par le serveur qui va servir le lecteur ('ts' ou 'm3u8' ; vide = automatique).
+ * ext = format déjà décidé pour la line (resolveOutput). La restriction de la line passe avant celle du serveur,
+ * et un restreamer reste en .ts (restreamerTs).
+ */
+export const serverOutput = (line, server, ext, restreamerTs = false) => {
+  const f = server?.forced_output;
+  if (restreamerTs || (f !== 'ts' && f !== 'm3u8') || f === ext) return ext;
+  const a = line?.allowed_outputs;
+  return !a?.length || a.includes(f) ? f : ext;
+};
+
 export async function touchConnection(line, req, { type, id, container }, { force = false, fullChecked = false, replace = true } = {}) {
   const ip = req.ip;
   const ua = (req.headers['user-agent'] || '').slice(0, 250);
@@ -154,6 +166,8 @@ export async function touchConnection(line, req, { type, id, container }, { forc
     // nouvelle connexion : vérifie la limite (connexions actives distinctes)
     if (!fullChecked && await lineIsFull(line, req)) { await logFull(line, lineMax(line), req.ip); return { ok: false, reason: 'Max connections reached', full: true }; }
     let active = await activeConnections(line.id);
+    // 3.20.0 — line en fin d'événement : plus de nouvel appareil ; un appareil déjà connecté continue et peut changer de chaîne
+    if (!active.some((c) => c.ip === ip) && await redis.exists(`line:drain:${line.id}`)) return { ok: false, reason: 'Line fermée aux nouvelles connexions (fin d\'événement)' };
     if ((type === 'movie' || type === 'series') && !line.is_restreamer) {
       const maxDl = Number(getSetting('sec_max_downloads', 2)) || 0;
       const vod = active.filter((c) => (c.type === 'movie' || c.type === 'series') && !(c.ip === ip && c.ua === ua));

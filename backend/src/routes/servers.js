@@ -13,7 +13,7 @@ import { sshTest, sshExec, installEdge, getServer, runHelper, removeServers } fr
 import { getSetting, setSetting } from '../lib/settings.js';
 import { capacityReport } from '../services/capacity.js';
 
-const FIELDS = ['name', 'type', 'host', 'http_port', 'https_port', 'ssh_host', 'ssh_port', 'ssh_user', 'ssh_password', 'ssh_private_key', 'ssh_key', 'ssh_key_passphrase', 'max_clients', 'max_bandwidth_mbps', 'weight', 'enabled', 'domains', 'private_ip', 'timeshift_only', 'proxied', 'geoip_countries', 'geoip_priority', 'geo_lb', 'network_speed_mbps', 'https_enabled', 'rtmp_port', 'http_ports', 'https_ports', 'network_interface', 'hls_tmpfs_mb', 'on_demand'];
+const FIELDS = ['forced_output', 'name', 'type', 'host', 'http_port', 'https_port', 'ssh_host', 'ssh_port', 'ssh_user', 'ssh_password', 'ssh_private_key', 'ssh_key', 'ssh_key_passphrase', 'max_clients', 'max_bandwidth_mbps', 'weight', 'enabled', 'domains', 'private_ip', 'timeshift_only', 'proxied', 'geoip_countries', 'geoip_priority', 'geo_lb', 'network_speed_mbps', 'https_enabled', 'rtmp_port', 'http_ports', 'https_ports', 'network_interface', 'hls_tmpfs_mb', 'on_demand'];
 const SECRETS = ['ssh_password', 'ssh_private_key', 'ssh_key', 'ssh_key_passphrase'];
 /** Secrets : chiffrés en base ; '' = effacer ; absent = inchangé. Une passphrase seule n'a pas de sens sans clé. */
 const encSecrets = (b) => { const o = { ...b }; for (const k of SECRETS) o[k] = b[k] ? encrypt(String(b[k])) : b[k] === '' ? null : undefined; if (b.ssh_key === '') o.ssh_key_passphrase = null; return o; };
@@ -21,7 +21,7 @@ const encSecrets = (b) => { const o = { ...b }; for (const k of SECRETS) o[k] = 
 const strip = (s) => { const o = { ...s, ssh_password: s.ssh_password ? '••••••' : null, has_ssh_key: s.has_ssh_key ?? !!(s.ssh_key || s.ssh_private_key) }; delete o.ssh_private_key; delete o.ssh_key; delete o.ssh_key_passphrase; delete o.agent_token; return o; };
 const isServerRow = (x) => x && typeof x === 'object' && !Array.isArray(x) && ('ssh_password' in x || 'ssh_key' in x || 'agent_token' in x);
 const toInt0 = (v) => Math.max(0, Math.round(Number(v)) || 0);
-const normLimits = (b) => { const o = { ...b }; if ('max_clients' in o) o.max_clients = toInt0(o.max_clients); if ('max_bandwidth_mbps' in o) o.max_bandwidth_mbps = toInt0(o.max_bandwidth_mbps); return o; };
+const normLimits = (b) => { const o = { ...b }; if ('max_clients' in o) o.max_clients = toInt0(o.max_clients); if ('max_bandwidth_mbps' in o) o.max_bandwidth_mbps = toInt0(o.max_bandwidth_mbps); if ('forced_output' in o) o.forced_output = ['ts', 'm3u8'].includes(o.forced_output) ? o.forced_output : ''; return o; };
 
 export default async function serverRoutes(app) {
   // Filet de sécurité : toute réponse de ce plugin (CRUD générique compris) est débarrassée des secrets SSH et du token d'agent
