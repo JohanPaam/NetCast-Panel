@@ -3,7 +3,7 @@ import { t, LANGS, getLang, setLang } from '../lib/i18n.js';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import GlobalSearch from './GlobalSearch.jsx';
 import { useState, useEffect } from 'react';
-import { get } from '../lib/api.js';
+import { get, viewOnly, endView } from '../lib/api.js';
 import { Link, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { Bell, LogOut, Menu, X, Wifi, WifiOff, Coins, Radio, ChevronDown, ChevronRight, Users, Play, ArrowDownUp } from 'lucide-react';
 import { visibleNav, isActive, groupHasActive, groupBadge } from './nav.js';
@@ -131,6 +131,7 @@ export default function Layout() {
             <button onClick={logout} className="topnav-btn" title={t('Déconnexion')} aria-label={t('Déconnexion')}><LogOut size={15} /></button>
           </div>}
         </header>
+        <ViewBanner />
         <UpdateBanner />
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 max-w-full" style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}><ErrorBoundary resetKey={loc.pathname}><Outlet /></ErrorBoundary></main>
         {PushPrompt}
@@ -164,6 +165,16 @@ function TopbarLive({ admin, credits, compact }) {
       <span title={connected ? t('Temps réel connecté') : t('Temps réel déconnecté')}>{connected ? <Wifi size={15} className="text-emerald-400" /> : <WifiOff size={15} className="text-red-400" />}</span>
     </div>
   );
+}
+
+/** 3.25 — Bandeau de l'aperçu « voir le panel comme ce compte » (superadmin) : rappelle que rien ne peut être modifié */
+function ViewBanner() {
+  const { user } = useAuth();
+  if (!viewOnly()) return null;
+  return <div className="flex items-center gap-3 px-4 sm:px-6 py-2 text-sm bg-amber-500/20 border-b border-line text-slate-100" role="status">
+    <span className="min-w-0 flex-1">{t('Aperçu en lecture seule : vous voyez le panel comme « {0} ». Aucune action n\'est possible.', user?.username)}</span>
+    <button className="btn-secondary !py-1 text-xs shrink-0" onClick={endView}>{t('Quitter l\'aperçu')}</button>
+  </div>;
 }
 
 /** Bandeau « version disponible » (admins et superadmins). Lit le résultat de la vérification quotidienne ; fermé, il ne revient que pour la version suivante. */

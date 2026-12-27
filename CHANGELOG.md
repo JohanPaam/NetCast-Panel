@@ -1,5 +1,91 @@
 # Historique des versions — NetCast
 
+## [3.25.0] — 2026-12-27 — Droits des revendeurs information par information
+
+**Ordre de mise à jour : le main seul.** Rien à faire sur les edges. Aucune modification de la base de données : pas de migration, les nouveaux réglages s'ajoutent à ceux qui existent.
+
+### ⚠ À lire avant de mettre à jour : ce qui devient masqué
+Après la mise à jour, **les revendeurs et sous-revendeurs ne voient plus**, tant que vous ne l'avez pas recoché :
+- les **liens sources** des flux, des films et des épisodes, les **chemins de fichiers**, les notes et les réglages FFmpeg d'un flux, le journal brut d'un flux ;
+- les **serveurs** : serveurs qui diffusent un flux, serveur qui héberge un film, serveur qui sert une connexion ;
+- les **adresses, ports, domaines et accès des serveurs** (même avec le droit « Gérer les serveurs ») ;
+- le **texte complet des journaux** du panel (il peut contenir un lien source, un nom de serveur, une adresse IP) : seuls la date, le niveau et l'origine restent visibles ;
+- l'**adresse des sources EPG** (elle contient souvent les identifiants du fournisseur) : réservée au droit « Gérer l'EPG » ;
+- la **note admin d'une line** : elle n'est plus envoyée aux revendeurs, qui gardent leur propre note.
+
+Tout le reste (spectateurs, durée de fonctionnement, qualité, replay, bouquets, connexions de leurs lines, statistiques) reste visible comme avant, et se règle maintenant case par case.
+
+**Admins et superadmins : rien ne change.**
+
+**Sous-revendeurs : nouvelle règle.** Un sous-revendeur n'a jamais un droit que son revendeur n'a pas. Si vous aviez donné à un sous-revendeur un droit que son revendeur n'a pas, il le perd : donnez-le aussi au revendeur.
+
+### Des sous-droits sous chaque droit « Voir… »
+Un droit « Voir… » décoché masque tout. Coché, chaque information se règle séparément. Liste complète (★ = masqué par défaut) :
+
+**Streams → Voir les flux**
+- Nombre de spectateurs
+- Durée de fonctionnement et état détaillé (redémarrages, source en cours)
+- ★ Liens sources, fournisseur et notes
+- ★ Serveurs qui diffusent
+- Informations techniques (codec, débit, résolution, images par seconde)
+- Réglages de replay et taille d'archive
+- Bouquets et catégories
+- Le journal du flux reste le droit existant « Voir les logs et l'historique des redémarrages » ; le journal brut demande en plus « Liens sources ».
+
+**VOD → Voir le catalogue VOD** (films, séries, épisodes)
+- ★ Liens sources et chemins de fichiers
+- ★ Serveur qui héberge
+- Informations techniques (format, durée)
+- Bouquets et catégories
+
+**Serveurs → Gérer les serveurs**
+- ★ Adresses, ports, domaines et accès des serveurs
+- Charge des serveurs (processeur, mémoire, débit, spectateurs)
+
+**Logs → Consulter les logs du panel**
+- ★ Texte complet des journaux
+
+**Lines et connexions** (pages ouvertes à tous les revendeurs)
+- Connexions en cours de ses lines (tableau de bord, fiche d'une line)
+- Pays, opérateur et appareil des connexions
+- ★ Serveur qui sert chaque connexion
+- Historique de lecture et statistiques d'une line
+
+**Statistiques (Audience)**
+- Audience des chaînes
+- Statistiques de lecture des films et séries
+- Classement et habitudes des lines
+- En direct
+- Chiffres de tout le panel (bilan global, taille du catalogue)
+
+Le fournisseur n'est pas un champ à part dans le panel : il n'apparaît que dans les liens sources, l'adresse EPG, les messages d'erreur et les journaux. Ces quatre endroits sont couverts par les cases ★ ci-dessus.
+
+### Le masquage se fait sur le serveur
+Une information non autorisée n'est **jamais envoyée au navigateur** : elle est retirée de la réponse du serveur, en un seul endroit, pour toutes les pages à la fois (listes, fiches, recherche globale, tableau de bord, journaux, mises à jour en temps réel, API par clé). Elle ne peut servir ni au tri, ni au filtre, ni à la recherche. À l'écran, la colonne ou le bouton correspondant disparaît.
+
+### Fuites corrigées au passage
+Ces défauts existaient avant cette version :
+- l'état de tous les flux (spectateurs, serveur, dernière erreur) était lisible par un revendeur sans le droit « Voir les flux » ;
+- la liste des serveurs, avec adresse et nom d'utilisateur SSH, était lisible avec « Voir les flux » ou « Voir le catalogue VOD » ;
+- les listes acceptaient un tri ou un filtre sur n'importe quelle colonne, ce qui permettait de deviner une valeur cachée ;
+- le message temps réel envoyait le nom de chaque serveur à tous les comptes ;
+- l'API par clé renvoyait l'adresse IP des clients aux revendeurs ;
+- les statistiques pouvaient servir à un revendeur un résultat calculé pour un admin ;
+- la liste des spectateurs d'un flux montrait les lines des autres revendeurs ;
+- le tableau de bord d'un revendeur affichait le total des connexions de tout le panel.
+
+### Comment régler
+- **Gestion → Utilisateurs → modifier un compte**, ou **Sécurité & accès → Groups & Permissions → modifier un groupe**.
+- Sous chaque droit « Voir… » : lien **« Informations affichées (5/7) »** pour déplier, cases à cocher, **Tout / Rien** par bloc. Les cases ★ portent la mention « sensible ».
+- L'héritage ne change pas : droits du groupe, puis exceptions sur le compte ; le bouton pour revenir aux droits du groupe est conservé.
+
+### Voir le panel comme un compte
+Nouveau bouton **œil** dans Gestion → Utilisateurs, réservé au superadmin : il ouvre dans un nouvel onglet le panel tel que le compte le voit, sans son mot de passe. C'est une **lecture seule** : toute action est refusée par le serveur, un bandeau le rappelle, l'aperçu s'arrête au bout de 15 minutes ou avec « Quitter l'aperçu ». Chaque utilisation est écrite dans le journal d'audit (« user.view_as »).
+
+### Limites connues
+- Un revendeur qui a des domaines à lui voit toujours le nom et l'adresse des serveurs dans la page Domaines : il en a besoin pour régler son DNS.
+- Un changement de droits s'applique en 30 secondes au plus ; les mises à jour en temps réel le prennent à la prochaine ouverture du panel.
+- Les nouveaux libellés ne sont pas traduits : ils s'affichent en français dans toutes les langues.
 ## [3.24.0] — 2026-12-27 — Historique des connexions rapide, revendeurs visibles dans « Admins & Resellers »
 
 **Ordre de mise à jour : le main seul.** Rien à faire sur les edges. Aucune modification de la base de données : ni migration, ni index à construire.

@@ -9,6 +9,14 @@ import { hasPermission } from '../lib/permissions.js';
 
 export const ROLE_LEVEL = { superadmin: 4, admin: 3, reseller: 2, subreseller: 1 };
 
+/** 3.25 — Revendeurs parents d'un compte (du plus proche au plus lointain) : un compte n'a jamais un droit que son parent n'a pas */
+export const ancestorsOf = (id) => many(
+  `WITH RECURSIVE up AS (
+     SELECT id, parent_id, role, permissions, group_permissions, 0 AS d FROM users WHERE id = $1
+     UNION ALL
+     SELECT u.id, u.parent_id, u.role, u.permissions, u.group_permissions, up.d + 1 FROM users u JOIN up ON u.id = up.parent_id WHERE up.d < 10
+   ) SELECT role, permissions, group_permissions FROM up WHERE d > 0 AND role IN ('reseller', 'subreseller') ORDER BY d`, [id]);
+
 export default fp(async function authPlugin(app) {
   await app.register(fastifyJwt, { secret: config.jwt.secret });
 
@@ -20,11 +28,14 @@ export default fp(async function authPlugin(app) {
       return reply.code(401).send({ error: 'Non authentifié' });
     }
     if (req.user.type !== 'access') return reply.code(401).send({ error: 'Token invalide' });
+    // 3.25 — jeton d'aperçu « voir le panel comme ce compte » : lecture seule, aucune action possible
+    if (req.user.ro && !['GET', 'HEAD'].includes(req.method)) return reply.code(403).send({ error: 'Aperçu en lecture seule : aucune action possible' });
     // Vérifie que le compte existe toujours et est actif (cache 30s en Redis)
     const key = `user:${req.user.id}:state`;
     let state = await redis.get(key);
     if (!state) {
       const u = await one('SELECT status, role, parent_id, permissions, group_permissions FROM users WHERE id=$1', [req.user.id]);
+      if (u && u.parent_id && ROLE_LEVEL[u.role] < ROLE_LEVEL.admin) u.ancestors = await ancestorsOf(req.user.id);
       state = u ? JSON.stringify(u) : 'null';
       await redis.set(key, state, 'EX', 30);
     }
@@ -35,6 +46,7 @@ export default fp(async function authPlugin(app) {
     req.user.parent_id = u.parent_id;
     req.user.permissions = u.permissions || {};
     req.user.group_permissions = u.group_permissions || null;
+    req.user.ancestors = u.ancestors || [];
   });
 
   /** preHandler factory : exige un rôle minimum. app.requireRole('admin') */

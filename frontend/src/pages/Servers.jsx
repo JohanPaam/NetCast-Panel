@@ -16,7 +16,7 @@ export default function Servers() {
   const toast = useToast(); const [confirm, confirmDialog] = useConfirm();
   const load = () => get('/servers/live/status').then(setServers).catch((e) => toast.error(e));
   useEffect(() => { load(); }, []);
-  useRealtime((m) => { if (m.type === 'tick') setServers((s) => s.map((x) => { const u = m.data.servers.find((y) => y.id === x.id); return u ? { ...x, live: u.stats, online: !!u.stats } : x; })); });
+  useRealtime((m) => { if (m.type === 'tick') setServers((s) => s.map((x) => { const u = m.data.servers.find((y) => y.id === x.id); return u && 'stats' in u ? { ...x, live: u.stats, online: !!u.stats } : x; /* 3.25 — charge masquée : on garde l'état connu */ })); });
   const save = async () => { try { const b = { ...edit }; ['live', 'online', 'reach', 'clients', 'cpu', 'stats', 'status', 'last_seen_at', 'created_at', 'updated_at', 'agent_token', 'ssl_info', 'has_ssh_key'].forEach((k) => delete b[k]); if (b.ssh_password === '••••••') delete b.ssh_password; if (b.ssh_key == null) delete b.ssh_key; if (!b.ssh_key_passphrase) delete b.ssh_key_passphrase; if (edit.id) await put(`/servers/${edit.id}`, b); else await post('/servers', b); setEdit(null); load(); toast.success(t('Serveur enregistré')); } catch (e) { toast.error(e); } };
   const [installLog, setInstallLog] = useState(null); const [perf, setPerf] = useState(null);
   const promote = async (s) => {

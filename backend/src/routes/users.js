@@ -18,6 +18,16 @@ export default async function userRoutes(app) {
   const auth = app.authenticate;
   /** Catalogue des permissions granulaires (groupes, clés, libellés) pour l'éditeur du panel */
   app.get('/permissions', { preHandler: auth }, async () => PERMISSIONS);
+  /** 3.25 — « Voir le panel comme ce compte » (superadmin) : jeton de 15 minutes, lecture seule (plugins/auth.js refuse toute action),
+   *  sans mot de passe du compte. Chaque utilisation est écrite dans le journal d'audit. */
+  app.post('/:id/view-as', { preHandler: app.requireRole('superadmin') }, async (req, reply) => {
+    const u = await one('SELECT id, username, role, status FROM users WHERE id=$1', [Number(req.params.id) || 0]);
+    if (!u) return reply.code(404).send({ error: 'Introuvable' });
+    if (u.role === 'superadmin') return reply.code(400).send({ error: 'Aperçu impossible sur un superadmin' });
+    if (u.status !== 'active') return reply.code(400).send({ error: 'Aperçu impossible : ce compte est désactivé' });
+    await audit(req, 'user.view_as', 'users', u.id, { username: u.username });
+    return { access: app.jwt.sign({ id: u.id, username: u.username, role: u.role, type: 'access', ip: req.ip, ro: true, by: req.user.id }, { expiresIn: '15m' }), username: u.username, role: u.role, minutes: 15 };
+  });
 
   // ---- Groupes (3.2) : droits communs à plusieurs utilisateurs. Lecture : admin ; modification : superadmin. ----
   const sa = app.requireRole('superadmin');

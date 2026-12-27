@@ -8,6 +8,7 @@ import { audit, sysLog } from '../lib/logger.js';
 import { cacheDelPattern, redis } from '../lib/redis.js';
 import { activeConnections, killLineConnections, endConnection, invalidateLine } from '../services/lineAuth.js';
 import { ROLE_LEVEL } from '../plugins/auth.js';
+import { hiddenTest } from '../lib/visibility.js';
 import { config } from '../config.js';
 import { request as undiciRequest } from 'undici';
 
@@ -67,7 +68,7 @@ export default async function lineRoutes(app) {
     // contact, dernière IP, propriétaire, package) ; un nombre trouve aussi l'identifiant de la line
     for (const term of String(q).trim().split(/\s+/).filter(Boolean).slice(0, 6)) {
       params.push(`%${term.replace(/[\\%_]/g, '\\$&')}%`); const n = params.length;
-      const like = ['l.username', 'l.password', 'l.mac_address', 'l.notes', 'l.reseller_notes', 'l.email', 'l.contact', 'l.last_ip::text'].map((c) => `${c} ILIKE $${n}`);
+      const like = ['l.username', 'l.password', 'l.mac_address', 'l.reseller_notes', 'l.email', 'l.contact', ...(scope ? [] : ['l.notes', 'l.last_ip::text'])].map((c) => `${c} ILIKE $${n}`);
       like.push(`EXISTS (SELECT 1 FROM users ou WHERE ou.id = l.owner_id AND ou.username ILIKE $${n})`, `EXISTS (SELECT 1 FROM packages pk WHERE pk.id = l.package_id AND pk.name ILIKE $${n})`);
       if (/^\d{1,9}$/.test(term)) { params.push(Number(term)); like.push(`l.id = $${params.length}`, `l.device_id = $${params.length}`); }
       where.push('(' + like.join(' OR ') + ')');
@@ -89,7 +90,7 @@ export default async function lineRoutes(app) {
     if (status === 'enigma2') where.push(`l.line_type = 'enigma2'`);
     if (status === 'restreamer') where.push(`l.is_restreamer`);
     const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
-    const order = sort && /^[a-z_]+$/.test(sort) ? `l.${sort} ${dir === 'asc' ? 'ASC' : 'DESC'}` : 'l.id DESC';
+    const order = sort && /^[a-z_]+$/.test(sort) && !(scope && hiddenTest('line', req.user, ['last_ip', 'allowed_ips', 'isp_lock_asn'])(sort)) ? `l.${sort} ${dir === 'asc' ? 'ASC' : 'DESC'}` : 'l.id DESC';
     const lim = Math.min(Number(limit) || 50, 500); const off = (Math.max(Number(page), 1) - 1) * lim;
     const total = (await one(`SELECT count(*)::int AS n FROM lines l ${w}`, params)).n;
     const rows = await many(`SELECT l.*, u.username AS owner_name, p.name AS package_name FROM lines l LEFT JOIN users u ON u.id=l.owner_id LEFT JOIN packages p ON p.id=l.package_id ${w} ORDER BY ${order} LIMIT ${lim} OFFSET ${off}`, params);
@@ -353,6 +354,7 @@ export default async function lineRoutes(app) {
   });
 
   app.get('/:id/activity', { preHandler: auth }, async (req, reply) => {
+    if (!app.hasPermission(req, 'lines_activity')) return reply.code(403).send({ error: 'Permission refusée' });
     const line = await scopedLine(app, req, req.params.id);
     if (!line) return reply.code(404).send({ error: 'Introuvable' });
     return many(`SELECT a.*, s.name AS stream_name FROM line_activity a LEFT JOIN streams s ON s.id = a.stream_id AND a.stream_type='live' WHERE line_id=$1 ORDER BY started_at DESC LIMIT 200`, [line.id]);
@@ -360,6 +362,7 @@ export default async function lineRoutes(app) {
 
   /** Statistiques de visionnage (temps par chaîne, lancements films / séries, heures, jours) — base du « Bilan » */
   app.get('/:id/stats', { preHandler: auth }, async (req, reply) => {
+    if (!app.hasPermission(req, 'lines_activity')) return reply.code(403).send({ error: 'Permission refusée' });
     const line = await scopedLine(app, req, req.params.id);
     if (!line) return reply.code(404).send({ error: 'Introuvable' });
     return { line: { id: line.id, username: line.username, created_at: line.created_at }, ...(await lineStats(line.id, { year: req.query.year, month: req.query.month, top: Math.min(Number(req.query.top) || 10, 50) })) };
@@ -427,7 +430,7 @@ export async function packageRoutes(app) {
 }
 export async function bouquetRoutes(app) {
   const { registerCrud } = await import('../lib/crud.js');
-  registerCrud(app, { guards: { read: app.requirePermission('bouquets_manage', 'streams_view', 'vod_view'), create: app.requirePermission('bouquets_manage'), update: app.requirePermission('bouquets_manage'), delete: app.requirePermission('bouquets_manage'), bulk: app.requirePermission('bouquets_manage') }, table: 'bouquets', fields: ['name', 'stream_ids', 'movie_ids', 'series_ids', 'sort_order'], orderBy: 'sort_order, id', invalidate: ['line:content:*'] });
+  registerCrud(app, { guards: { read: app.requirePermission('bouquets_manage', 'streams_view_bouquets', 'vod_view_bouquets'), create: app.requirePermission('bouquets_manage'), update: app.requirePermission('bouquets_manage'), delete: app.requirePermission('bouquets_manage'), bulk: app.requirePermission('bouquets_manage') }, table: 'bouquets', fields: ['name', 'stream_ids', 'movie_ids', 'series_ids', 'sort_order'], orderBy: 'sort_order, id', invalidate: ['line:content:*'] });
   app.get('/available/list', { preHandler: app.authenticate }, async (req) => {
     const rows = await many('SELECT id, name, cardinality(stream_ids) AS streams, cardinality(movie_ids) AS movies, cardinality(series_ids) AS series FROM bouquets ORDER BY sort_order, id');
     if (ROLE_LEVEL[req.user.role] >= ROLE_LEVEL.admin) return rows;

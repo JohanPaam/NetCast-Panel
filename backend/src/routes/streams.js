@@ -1,5 +1,6 @@
 // /api/streams : CRUD + start/stop/restart/probe + édition de masse + catégories + profils de transcodage
 import { registerCrud } from '../lib/crud.js';
+import { hiddenTest, maskDeep } from '../lib/visibility.js';
 import { one, many, query } from '../db/pool.js';
 import * as sm from '../services/streamManager.js';
 import { archiveServersFor, remoteArchive } from '../services/archiveIndex.js';
@@ -33,6 +34,10 @@ function normModes(b) {
 export default async function streamRoutes(app) {
   // Permissions granulaires (lib/permissions.js) : un admin peut en être privé, un revendeur peut en recevoir
   const P = (...k) => app.requirePermission(...k);
+  /** 3.25 — toutes les permissions citées sont requises (action + sous-droit de l'information renvoyée) */
+  const PA = (...k) => async (req, reply) => { await app.authenticate(req, reply); if (reply.sent) return; if (!k.every((p) => app.hasPermission(req, p))) return reply.code(403).send({ error: 'Permission refusée' }); };
+  /** Line nommée par un compte non admin : seulement une des siennes (ou de sa descendance) */
+  const ownLine = async (req, name) => { const scope = await app.scopeUserIds(req); if (!scope) return true; if (!name) return false; return !!(await one('SELECT 1 AS ok FROM lines WHERE username=$1 AND owner_id = ANY($2)', [String(name), scope])); };
   const SOURCE_ONLY = new Set(['sources', 'source_type', 'restart_on_edit', 'user_agent', 'http_headers', 'sources_info']);
   /** Résultat de scan envoyé avec l'enregistrement (formulaire) : enregistré tel quel, daté ; absent = scan en base inchangé */
   const scanFields = (b) => (Array.isArray(b.sources_info) ? { sources_info: JSON.stringify(b.sources_info.filter((x) => x && typeof x === 'object' && typeof x.url === 'string').slice(0, 50)), scanned_at: new Date() } : { sources_info: undefined, scanned_at: undefined });
@@ -46,7 +51,7 @@ export default async function streamRoutes(app) {
   };
   registerCrud(app, {
     guards: { read: P('streams_view'), create: P('streams_create'), update: permUpdate, delete: P('streams_delete'), bulk: async (req, reply) => (req.body?.action === 'delete' ? P('streams_delete') : P('streams_bulk'))(req, reply) },
-    table: 'streams', fields: FIELDS, listMap: liveClients, search: ['streams.name', 'streams.epg_channel_id', 'streams.notes', "array_to_string(streams.sources, ' ')"], invalidate: ['cat:live:*'], orderBy: 'streams.stream_order ASC, streams.id ASC',
+    table: 'streams', fields: FIELDS, listMap: liveClients, hidden: (req) => hiddenTest('stream', req.user), filterCols: { bouquet: 'bouquet_ids', server: 'server_ids', mode: 'relay_map' }, search: ['streams.name', 'streams.epg_channel_id', 'streams.notes', "array_to_string(streams.sources, ' ')"], invalidate: ['cat:live:*'], orderBy: 'streams.stream_order ASC, streams.id ASC',
     listSelect: `streams.*, c.name AS category_name, ${categoryNamesSql('streams')}, ${bouquetIdsSql('stream', 'streams')}, ${RESTARTS_24H}, p.name AS profile_name`,
     listJoin: 'LEFT JOIN categories c ON c.id = streams.category_id LEFT JOIN transcode_profiles p ON p.id = streams.transcode_profile_id', extraWhere: 'streams.system_key IS NULL',
     customFilters: {
@@ -99,7 +104,7 @@ export default async function streamRoutes(app) {
     if (!s) return reply.code(404).send({ error: 'Introuvable' });
     await audit(req, 'stream.start', 'streams', s.id);
     await query('UPDATE streams SET admin_stopped=false WHERE id=$1', [s.id]);
-    try { const r = await syncServers(s.id, { force: true }); const ls = sm.localState(s.id); return { ok: true, local: ls, ...ls, started_on: r.started, targets: r.targets, running: r.running }; }
+    try { const r = await syncServers(s.id, { force: true }); const ls = sm.localState(s.id); return app.hasPermission(req, 'streams_view_servers') ? { ok: true, local: ls, ...ls, started_on: r.started, targets: r.targets, running: r.running } : { ok: true }; }
     catch (e) { return reply.code(500).send({ error: e.message }); }
   });
   /** Carte « quel serveur exécute quel flux » (Redis, 1 appel) : { streamId: [serverId, …] } */
@@ -133,8 +138,10 @@ export default async function streamRoutes(app) {
     return { ok: true, updated: ids.length };
   });
 
-  app.get('/running/map', { preHandler: permView }, async () => {
-    return sm.runningMap();
+  app.get('/running/map', { preHandler: permView }, async (req) => {
+    const map = await sm.runningMap();
+    // 3.25 — sans le sous-droit « serveurs qui diffusent » : on sait qu'un flux tourne, pas sur quel serveur (0 = serveur non précisé)
+    return app.hasPermission(req, 'streams_view_servers') ? map : Object.fromEntries(Object.keys(map || {}).map((k) => [k, [0]]));
   });
   /** Détail par serveur (démarré à, clients, source) pour chaque flux en cours — bouton « +N » de la colonne état */
   app.get('/running/details', { preHandler: permView }, async () => sm.runningDetails());
@@ -154,7 +161,7 @@ export default async function streamRoutes(app) {
         if (r.error) return sysLog('stream', `#${id} : test de lecture impossible — ${r.error}`, { level: 'warn', meta: { stream_id: id } });
         for (const x of r.results.filter((x) => remote.includes(x.server_id))) sysLog('stream', `#${id} : test de lecture (${x.ext}) sur ${x.server} → ${x.verdict === 'OK' ? `OK (${x.bytes} octets en ${x.ms} ms)` : x.verdict} — ${x.url}`, { level: x.verdict === 'OK' ? 'info' : 'error', meta: { stream_id: id, server_id: x.server_id } });
       }, 12000).unref();
-      return { ok: true, restarted: r1, ...r2 };
+      return app.hasPermission(req, 'streams_view_servers') ? { ok: true, restarted: r1, ...r2 } : { ok: true };
     } catch (e) { return reply.code(500).send({ error: e.message }); }
   });
 
@@ -277,7 +284,8 @@ export default async function streamRoutes(app) {
     const s = await one('SELECT id, name, enabled, system_key, is_radio, category_id, category_ids FROM streams WHERE id=$1', [req.params.id]);
     if (!s) return reply.code(404).send({ error: 'Introuvable' });
     const username = String(req.query.username || '').trim();
-    const line = username ? await one('SELECT id, username, enabled, admin_enabled, exp_date, bouquet_ids, package_id FROM lines WHERE username=$1', [username]) : null;
+    const lineScope = await app.scopeUserIds(req); // 3.25 — un revendeur ne teste que ses lines
+    const line = username ? await one(`SELECT id, username, enabled, admin_enabled, exp_date, bouquet_ids, package_id FROM lines WHERE username=$1${lineScope ? ' AND owner_id = ANY($2)' : ''}`, lineScope ? [username, lineScope] : [username]) : null;
     const checks = [];
     checks.push({ ok: !!s.enabled, label: 'Stream activé', detail: s.enabled ? '' : 'Le stream est désactivé' });
     const inB = await many('SELECT id, name FROM bouquets WHERE $1 = ANY(stream_ids) ORDER BY id', [s.id]);
@@ -304,7 +312,7 @@ export default async function streamRoutes(app) {
     return { stream: { id: s.id, name: s.name }, line: line ? { id: line.id, username: line.username } : null, checks, ok: checks.every((c) => c.ok), hint: 'Les apps mettent en cache la playlist : après correction, rechargez la playlist / l\'EPG dans l\'application (ou attendez 60 s pour le cache API).' };
   });
   /** Scan des sources — accepte la liste NON enregistrée du formulaire ({ sources, user_agent, http_headers }) : analyse et mapping possibles avant d'enregistrer */
-  app.post('/:id/scan', { preHandler: permTools }, async (req, reply) => {
+  app.post('/:id/scan', { preHandler: PA('streams_tools', 'streams_view_sources') }, async (req, reply) => {
     const s = await one('SELECT * FROM streams WHERE id=$1', [req.params.id]);
     if (!s) return reply.code(404).send({ error: 'Introuvable' });
     const b = req.body || {};
@@ -320,14 +328,14 @@ export default async function streamRoutes(app) {
     return probeAll(sources, b.user_agent, b.http_headers);
   });
   /** Scan de masse (arrière-plan) */
-  app.post('/bulk-scan', { preHandler: permTools }, async (req) => {
+  app.post('/bulk-scan', { preHandler: PA('streams_tools', 'streams_view_sources') }, async (req) => {
     const ids = (req.body?.ids || []).map(Number);
     (async () => { for (const id of ids) { const s = await one('SELECT * FROM streams WHERE id=$1', [id]); if (!s) continue; const results = await Promise.all((s.sources || []).map(async (url, i) => ({ index: i, url, ...(await sm.probe(url, { userAgent: s.user_agent })), scanned_at: new Date() }))); await query('UPDATE streams SET sources_info=$2, scanned_at=now() WHERE id=$1', [id, JSON.stringify(results)]); } })().catch(() => {});
     return { ok: true, count: ids.length };
   });
   /** Log FFmpeg du flux (ce serveur) */
   /** Log FFmpeg : local, sinon demandé au serveur qui exécute le flux (réponse via Redis) */
-  app.get('/:id/log', { preHandler: permLogs }, async (req) => {
+  app.get('/:id/log', { preHandler: PA('streams_logs', 'streams_view_sources') }, async (req) => {
     const id = Number(req.params.id);
     const local = sm.logTail(id, 20000);
     if (local || sm.isRunning(id)) return { log: local, server_id: config.serverId };
@@ -343,7 +351,10 @@ export default async function streamRoutes(app) {
 
   /** Test de lecture réel : simule une application (line active) contre chaque serveur qui exécute le flux, en TS et en HLS.
    *  Renvoie pour chaque serveur : URL appelée, code HTTP, octets reçus en 5 s, erreur réseau. */
-  app.get('/:id/play-test', { preHandler: permTools }, async (req) => playTest(Number(req.params.id), { lineName: req.query.line, ip: req.ip }));
+  app.get('/:id/play-test', { preHandler: PA('streams_tools', 'streams_view_servers') }, async (req, reply) => {
+    if (!(await ownLine(req, req.query.line))) return reply.code(403).send({ error: 'Indiquez une de vos lines pour ce test' });
+    return playTest(Number(req.params.id), { lineName: req.query.line, ip: req.ip });
+  });
 
   /** Historique des redémarrages d'un flux (source concernée, source suivante, durée de vie, raison) */
   app.get('/:id/restarts', { preHandler: permLogs }, async (req) => {
@@ -354,12 +365,16 @@ export default async function streamRoutes(app) {
   });
 
   /** Connexions actives sur ce flux (lecteurs .ts / HLS, tous serveurs) */
-  app.get('/:id/clients', { preHandler: permView }, async (req) => {
+  app.get('/:id/clients', { preHandler: PA('streams_view', 'streams_view_clients') }, async (req) => {
     const id = Number(req.params.id);
     const { readConns } = await import('../services/lineAuth.js');
     const ids = await redis.smembers(`stream:${id}:clients`);
     const conns = (await readConns(ids)).map((c) => ({ ...c, started: Number(c.started) })).sort((a, b) => a.started - b.started);
-    return { count: conns.length, connections: conns };
+    // 3.25 — un revendeur voit le nombre total, mais seulement le détail des connexions de ses lines, avec ses sous-droits
+    const scope = await app.scopeUserIds(req);
+    if (!scope) return { count: conns.length, connections: conns };
+    const mine = new Set((await many('SELECT id FROM lines WHERE owner_id = ANY($1)', [scope])).map((l) => String(l.id)));
+    return { count: conns.length, connections: maskDeep('line', req.user, conns.filter((c) => mine.has(String(c.line_id)))) };
   });
 
   /** Analyse d'une source (ffprobe) sans l'enregistrer */
@@ -442,7 +457,7 @@ export default async function streamRoutes(app) {
     try { const r = await sourceRenditions(url, { userAgent: req.body?.user_agent || getSetting('default_user_agent', 'VLC/3.0.20 LibVLC/3.0.20'), headers: req.body?.http_headers && typeof req.body.http_headers === 'object' ? req.body.http_headers : null }); return { renditions: r.map((x) => ({ ...x, label: labelOf(x) })) }; }
     catch (e) { return reply.code(502).send({ error: `Source illisible depuis le serveur principal : ${e.message}` }); }
   });
-  app.get('/:id/archive', { preHandler: permArchive }, async (req, reply) => {
+  app.get('/:id/archive', { preHandler: PA('streams_archive', 'streams_view_archive') }, async (req, reply) => {
     const id = Number(req.params.id);
     const stream = await one('SELECT id, name, epg_channel_id, epg_source_id, tv_archive_hours, tv_archive_duration, tv_archive_server_id, tv_archive_quality FROM streams WHERE id=$1', [id]);
     if (!stream) return reply.code(404).send({ error: 'Stream introuvable' });
@@ -502,7 +517,7 @@ export default async function streamRoutes(app) {
   /** Historique des redémarrages d'un flux */
 
   /** État runtime en masse (pour la vue liste) */
-  app.get('/state/all', { preHandler: app.authenticate }, async () => liveClients(await many(`SELECT id, status, clients, bitrate_kbps, server_id, pid, restart_count, current_source_idx, last_error, started_at, codec_info, ${RESTARTS_24H} FROM streams WHERE system_key IS NULL`)));
+  app.get('/state/all', { preHandler: P('streams_view') }, async () => liveClients(await many(`SELECT id, status, clients, bitrate_kbps, server_id, pid, restart_count, current_source_idx, last_error, started_at, codec_info, ${RESTARTS_24H} FROM streams WHERE system_key IS NULL`)));
 }
 
 /** Nombre de clients lu dans Redis au moment de la réponse : la colonne streams.clients n'est rafraîchie que toutes les 10 s par le
@@ -640,7 +655,7 @@ export async function stopAnywhere(id, { admin = true } = {}) {
 
 // ---- Catégories & profils : routes séparées ----
 export async function categoryRoutes(app) {
-  const read = app.requirePermission('categories_manage', 'streams_view', 'vod_view'), write = app.requirePermission('categories_manage');
+  const read = app.requirePermission('categories_manage', 'streams_view_bouquets', 'vod_view_bouquets'), write = app.requirePermission('categories_manage');
   registerCrud(app, { guards: { read, create: write, update: write, delete: write, bulk: write }, table: 'categories', fields: ['type', 'name', 'sort_order', 'parent_id'], orderBy: 'type, sort_order, name', invalidate: ['cat:*'],
     listSelect: `categories.*, (SELECT count(*)::int FROM streams s WHERE categories.id = ANY(s.category_ids)) + (SELECT count(*)::int FROM movies m WHERE categories.id = ANY(m.category_ids)) + (SELECT count(*)::int FROM series x WHERE categories.id = ANY(x.category_ids)) AS items_count` });
 }

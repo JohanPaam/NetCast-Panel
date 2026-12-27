@@ -114,11 +114,13 @@ async function totalsBetween(from, to, ownerIds) {
 export default async function statsPages(app) {
   const auth = app.authenticate;
   /** Prépare période + périmètre, exécute `fn` sous cache */
-  const handler = (name, fn) => async (req) => {
+  const PERM = { channels: 'stats_channels', vod: 'stats_vod', lines: 'stats_lines' }; // 3.25 — sous-droits des revendeurs
+  const handler = (name, fn) => async (req, reply) => {
+    if (PERM[name] && !app.hasPermission(req, PERM[name])) return reply.code(403).send({ error: 'Permission refusée' });
     const p = parsePeriod(req.query);
     const sc = await scopeOf(app, req);
     const top = lim(req.query);
-    const data = await cached(name, [ymd(p.from), ymd(p.to), sc.ownerIds, top, req.query.extra || ''], () => fn({ ...p, ...sc, top, q: req.query }));
+    const data = await cached(name, [ymd(p.from), ymd(p.to), sc.ownerIds, top, req.query.extra || '', sc.isAdmin ? 'a' : 'r'], () => fn({ ...p, ...sc, top, q: req.query }));
     // building = jours de la période dont le résumé n'est pas encore calculé (premier remplissage après la mise à jour)
     return { period: { from: ymd(p.from), to: ymd(p.to), days: p.days, prev_from: ymd(p.prevFrom), prev_to: ymd(p.prevTo) }, building: await rollupPending(ymd(p.from), ymd(p.to)).catch(() => 0), ...data };
   };
@@ -272,7 +274,8 @@ export default async function statsPages(app) {
   }));
 
   // ---------------------------------------------------------------- En direct (pas de cache : instantané)
-  app.get('/live', { preHandler: auth }, async (req) => {
+  app.get('/live', { preHandler: auth }, async (req, reply) => {
+    if (!app.hasPermission(req, 'stats_live')) return reply.code(403).send({ error: 'Permission refusée' });
     const { isAdmin, ownerIds } = await scopeOf(app, req);
     let conns = await allConnections();
     if (ownerIds?.length) { const ids = new Set((await many('SELECT id FROM lines WHERE owner_id = ANY($1)', [ownerIds])).map((l) => String(l.id))); conns = conns.filter((c) => ids.has(String(c.line_id))); }

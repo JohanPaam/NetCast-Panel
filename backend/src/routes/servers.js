@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { registerCrud } from '../lib/crud.js';
+import { serverColTest } from '../lib/visibility.js';
 import { one, many, query } from '../db/pool.js';
 import { encrypt, randomToken } from '../lib/crypto.js';
 import { redis } from '../lib/redis.js';
@@ -34,7 +35,7 @@ export default async function serverRoutes(app) {
   registerCrud(app, {
     // lecture ouverte aux porteurs de streams_view / vod_view (sélecteur de serveurs des pages Streams / VOD) ; écriture = servers_manage (superadmin par défaut, délégable)
     guards: { read: app.requirePermission('servers_manage', 'streams_view', 'vod_view'), create: app.requirePermission('servers_manage'), update: app.requirePermission('servers_manage'), delete: app.requirePermission('servers_manage'), bulk: app.requirePermission('servers_manage') },
-    table: 'servers', fields: FIELDS, orderBy: 'id', role: 'superadmin',
+    table: 'servers', fields: FIELDS, orderBy: 'id', role: 'superadmin', hidden: (req) => serverColTest(req.user),
     beforeCreate: async (b) => {
       const o = { type: 'edge', ssh_user: 'root', ssh_port: 22, http_port: 80, ...normLimits(encSecrets(b)), agent_token: randomToken() };
       if (!String(o.name || '').trim()) { const n = await one(`SELECT count(*)::int AS n FROM servers WHERE type='edge'`); o.name = `edge-${(n?.n || 0) + 1}`; }

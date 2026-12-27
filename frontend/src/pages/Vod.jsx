@@ -3,6 +3,9 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import SearchSelect from '../components/SearchSelect.jsx';
 import { Plus, Pencil, Trash2, Sparkles, Search, ListVideo, ExternalLink, Settings2, HardDrive, FolderOpen } from 'lucide-react';
 import { get, post, put, del, fmtBytes } from '../lib/api.js';
+import { useAuth } from '../lib/auth.jsx';
+// 3.25 — colonnes retirées selon les sous-droits du compte (le serveur n'envoie de toute façon pas ces informations)
+const visibleCols = (cols, hasPerm) => cols.filter((c) => !(c.key === 'container' && !hasPerm('vod_view_tech')) && !(c.key === 'server' && !hasPerm('vod_view_servers')) && !(c.key === 'source' && !hasPerm('vod_view_sources')));
 import FileBrowser from '../components/FileBrowser.jsx';
 import { useTable, DataTable } from '../components/DataTable.jsx';
 import { CategoryQuickAdd } from './Categories.jsx';
@@ -27,11 +30,12 @@ const idCol = { key: 'id', label: 'ID', width: 70, sortable: true, render: (r) =
 const MOVIE_EMPTY = { name: '', category_ids: [], bouquet_ids: [], direct_source: false, source: '', container: 'mp4', year: '', plot: '', poster: '', backdrop: '', rating: '', genre: '', director: '', cast_list: '', enabled: true };
 
 export function Movies() {
+  const { hasPerm } = useAuth(); const seeB = hasPerm('vod_view_bouquets');
   const [cat, setCat] = useState(''); const [bq, setBq] = useState(''); const [grouped, setGrouped] = useState(false);
   const table = useTable('/movies', { filters: { f_cat: cat, f_bouquet: bq } });
   const [edit, setEdit] = useState(null); const [cats, setCats] = useState([]); const [bouquets, setBouquets] = useState([]); const [bulkOpen, setBulkOpen] = useState(false); const [massOpen, setMassOpen] = useState(false);
   const toast = useToast(); const [confirm, confirmDialog] = useConfirm();
-  const loadCats = () => Promise.all([get('/categories?limit=1000&f_type=movie'), get('/bouquets/available/list')]).then(([r, b]) => { setCats(r.rows); setBouquets(b); });
+  const loadCats = () => Promise.all([get('/categories?limit=1000&f_type=movie').catch(() => ({ rows: [] })), get('/bouquets/available/list').catch(() => [])]).then(([r, b]) => { setCats(r.rows); setBouquets(b); });
   useEffect(() => { loadCats(); }, []);
   const tmdb = async (r, tmdb_id) => { try { await post(`/movies/${r.id}/tmdb`, tmdb_id ? { tmdb_id } : {}); toast.success(t('Métadonnées TMDB appliquées')); table.reload(); } catch (e) { toast.error(e); } };
   const bulkTmdb = async (ids) => { toast.info(t('Matching TMDB de {0} films…', ids.length)); for (const id of ids) { try { await post(`/movies/${id}/tmdb`, {}); } catch {} } table.setSelected(new Set()); table.reload(); toast.success(t('Terminé')); };
@@ -49,12 +53,12 @@ export function Movies() {
   return <div>
     <PageHeader title={t('Films (VOD)')} sub={t('Catalogue de films avec métadonnées TMDB')}><div className="flex flex-wrap gap-2"><button className="btn-secondary" onClick={() => setMassOpen(true)}><Settings2 size={16} />{t('Édition en masse')}</button><button className="btn-primary" onClick={() => setEdit({ ...MOVIE_EMPTY })}><Plus size={16} />{t('Nouveau film')}</button></div></PageHeader>
     <div className="flex flex-wrap items-center gap-2 mb-3">
-      <SearchSelect className="w-72" value={cat} onChange={setCat} allLabel={t('Toutes les catégories')} placeholder={t('Filtrer par catégorie…')} options={[{ value: 'none', label: t('— Sans catégorie —') }, ...cats.map((c) => ({ value: c.id, label: c.name }))]} />
-      <SearchSelect className="w-64" value={bq} onChange={setBq} allLabel={t('Tous les bouquets')} placeholder={t('Filtrer par bouquet…')} options={[{ value: 'none', label: t('— Dans aucun bouquet —') }, ...bouquets.map((b) => ({ value: b.id, label: b.name }))]} />
-      <div className="flex rounded-lg border border-line overflow-hidden text-sm"><button className={`px-3 py-1.5 ${!grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(false)}>{t('Liste')}</button><button className={`px-3 py-1.5 ${grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(true)}>{t('Par catégorie')}</button></div>
+      {seeB && <SearchSelect className="w-72" value={cat} onChange={setCat} allLabel={t('Toutes les catégories')} placeholder={t('Filtrer par catégorie…')} options={[{ value: 'none', label: t('— Sans catégorie —') }, ...cats.map((c) => ({ value: c.id, label: c.name }))]} />}
+      {seeB && <SearchSelect className="w-64" value={bq} onChange={setBq} allLabel={t('Tous les bouquets')} placeholder={t('Filtrer par bouquet…')} options={[{ value: 'none', label: t('— Dans aucun bouquet —') }, ...bouquets.map((b) => ({ value: b.id, label: b.name }))]} />}
+      {seeB && <div className="flex rounded-lg border border-line overflow-hidden text-sm"><button className={`px-3 py-1.5 ${!grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(false)}>{t('Liste')}</button><button className={`px-3 py-1.5 ${grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(true)}>{t('Par catégorie')}</button></div>}
     </div>
     {grouped ? <MoviesByCategory cats={cats} cat={cat} onEdit={(r) => setEdit({ ...r, category_ids: r.category_ids || [], bouquet_ids: r.bouquet_ids || [] })} refreshKey={table.rows} /> :
-    <DataTable table={table} columns={columns}
+    <DataTable table={table} columns={visibleCols(columns, hasPerm)}
       bulk={[{ label: t('Match TMDB'), onClick: bulkTmdb }, { label: t('✎ Modifier…'), onClick: () => setBulkOpen(true) }, { label: t('Activer'), onClick: async (ids) => { await post('/movies/bulk', { ids, action: 'update', data: { enabled: true } }); table.reload(); } }, { label: t('Désactiver'), onClick: async (ids) => { await post('/movies/bulk', { ids, action: 'update', data: { enabled: false } }); table.reload(); } }, { label: t('Supprimer'), danger: true, onClick: async (ids) => { if (await confirm(t('Supprimer {0} film(s) ?', ids.length))) { await post('/movies/bulk', { ids, action: 'delete' }); table.setSelected(new Set()); table.reload(); } } }]}
       actions={(r) => <>
         <button className="btn-icon text-violet-400" title={t('Auto-match TMDB')} onClick={() => tmdb(r)}><Sparkles size={16} /></button>
@@ -88,6 +92,7 @@ function MoviesByCategory({ cats, cat, onEdit, refreshKey }) {
 }
 
 export function Series() {
+  const { hasPerm } = useAuth(); const seeB = hasPerm('vod_view_bouquets');
   const [cat, setCat] = useState(''); const [bq, setBq] = useState(''); const [grouped, setGrouped] = useState(false);
   const table = useTable('/series', { filters: { f_cat: cat, f_bouquet: bq } });
   const [edit, setEdit] = useState(null); const [eps, setEps] = useState(null); const [cats, setCats] = useState([]); const [bouquets, setBouquets] = useState([]); const [bulkOpen, setBulkOpen] = useState(false); const [merge, setMerge] = useState(null);
@@ -107,9 +112,9 @@ export function Series() {
   return <div>
     <PageHeader title={t('Séries (VOD)')} sub={t('Séries et épisodes — utilisez l\'import massif pour ajouter des saisons entières')}><button className="btn-primary" onClick={() => setEdit({ name: '', category_ids: [], bouquet_ids: [], enabled: true })}><Plus size={16} />{t('Nouvelle série')}</button></PageHeader>
     <div className="flex flex-wrap items-center gap-2 mb-3">
-      <SearchSelect className="w-72" value={cat} onChange={setCat} allLabel={t('Toutes les catégories')} placeholder={t('Filtrer par catégorie…')} options={[{ value: 'none', label: t('— Sans catégorie —') }, ...cats.map((c) => ({ value: c.id, label: c.name }))]} />
-      <SearchSelect className="w-64" value={bq} onChange={setBq} allLabel={t('Tous les bouquets')} placeholder={t('Filtrer par bouquet…')} options={[{ value: 'none', label: t('— Dans aucun bouquet —') }, ...bouquets.map((b) => ({ value: b.id, label: b.name }))]} />
-      <div className="flex rounded-lg border border-line overflow-hidden text-sm"><button className={`px-3 py-1.5 ${!grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(false)}>{t('Liste')}</button><button className={`px-3 py-1.5 ${grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(true)}>{t('Par catégorie')}</button></div>
+      {seeB && <SearchSelect className="w-72" value={cat} onChange={setCat} allLabel={t('Toutes les catégories')} placeholder={t('Filtrer par catégorie…')} options={[{ value: 'none', label: t('— Sans catégorie —') }, ...cats.map((c) => ({ value: c.id, label: c.name }))]} />}
+      {seeB && <SearchSelect className="w-64" value={bq} onChange={setBq} allLabel={t('Tous les bouquets')} placeholder={t('Filtrer par bouquet…')} options={[{ value: 'none', label: t('— Dans aucun bouquet —') }, ...bouquets.map((b) => ({ value: b.id, label: b.name }))]} />}
+      {seeB && <div className="flex rounded-lg border border-line overflow-hidden text-sm"><button className={`px-3 py-1.5 ${!grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(false)}>{t('Liste')}</button><button className={`px-3 py-1.5 ${grouped ? 'bg-accent text-white' : 'hover:bg-bg-4'}`} onClick={() => setGrouped(true)}>{t('Par catégorie')}</button></div>}
     </div>
     {grouped ? <SeriesByCategory cats={cats} cat={cat} onEdit={(r) => setEdit({ ...r, category_ids: r.category_ids || [], bouquet_ids: r.bouquet_ids || [] })} refreshKey={table.rows} /> :
     <DataTable table={table} columns={columns}
@@ -249,6 +254,7 @@ function parseEpName(p) {
 }
 
 function EpisodesModal({ series, onClose }) {
+  const { hasPerm } = useAuth(); const seeS = hasPerm('vod_view_sources');
   const servers = useServers();
   const [eps, setEps] = useState([]); const [f, setF] = useState(null); const [browse, setBrowse] = useState(false); const [pick, setPick] = useState(null); const [busy, setBusy] = useState(false); const toast = useToast();
   const [season, setSeason] = useState('');
@@ -290,8 +296,8 @@ function EpisodesModal({ series, onClose }) {
       <Field label={t('Source (URL ou fichier d\'un serveur)')} className="sm:col-span-2"><SourceInput value={f.source} serverId={f.server_ids?.[0]} onChange={(v) => setF({ ...f, source: v })} onPick={(v) => setF((x) => ({ ...x, ...v }))} /></Field>
       <div className="sm:col-span-6 flex gap-2 justify-between items-center"><Toggle checked={!!f.direct_source} onChange={(v) => setF({ ...f, direct_source: v })} label={t('Direct source')} /><div className="flex gap-2"><button className="btn-secondary" onClick={() => setF(null)}>{t('Annuler')}</button><button className="btn-primary" onClick={save}>{t('Enregistrer')}</button></div></div>
     </div>}
-    <div className="overflow-x-auto"><table className="w-full min-w-[520px] text-sm"><thead><tr><th className="th">ID</th><th className="th">S/E</th><th className="th">{t('Titre')}</th><th className="th">{t('Source')}</th><th className="th"></th></tr></thead>
-      <tbody>{shown.map((e, i) => <Fragment key={e.id}>{(i === 0 || shown[i - 1].season !== e.season) && <tr><td colSpan={5} className="px-3 py-1.5 bg-bg-3 text-xs font-semibold text-slate-300">{t('Saison {0}', e.season)} <span className="text-slate-500 font-normal">· {eps.filter((x) => x.season === e.season).length} {t('épisode(s)')}</span></td></tr>}<tr><td className="td font-mono text-xs text-slate-400">{e.id}</td><td className="td font-mono">S{String(e.season).padStart(2, '0')}E{String(e.episode).padStart(2, '0')}</td><td className="td">{e.title || '—'}</td><td className="td text-xs text-slate-400 truncate max-w-[280px]" title={e.source}>{e.direct_source && <Badge color="purple">direct</Badge>}{srvNames(servers, e.server_ids, e.source) && <Badge color="blue"><HardDrive size={10} className="mr-1" />{srvNames(servers, e.server_ids, e.source)}</Badge>} {e.source}</td><td className="td text-right"><button className="btn-icon" onClick={() => setF(e)}><Pencil size={14} /></button><button className="btn-icon text-red-400" onClick={async () => { await del(`/episodes/${e.id}`); load(); }}><Trash2 size={14} /></button></td></tr></Fragment>)}</tbody></table></div>
+    <div className="overflow-x-auto"><table className="w-full min-w-[520px] text-sm"><thead><tr><th className="th">ID</th><th className="th">S/E</th><th className="th">{t('Titre')}</th>{seeS && <th className="th">{t('Source')}</th>}<th className="th"></th></tr></thead>
+      <tbody>{shown.map((e, i) => <Fragment key={e.id}>{(i === 0 || shown[i - 1].season !== e.season) && <tr><td colSpan={seeS ? 5 : 4} className="px-3 py-1.5 bg-bg-3 text-xs font-semibold text-slate-300">{t('Saison {0}', e.season)} <span className="text-slate-500 font-normal">· {eps.filter((x) => x.season === e.season).length} {t('épisode(s)')}</span></td></tr>}<tr><td className="td font-mono text-xs text-slate-400">{e.id}</td><td className="td font-mono">S{String(e.season).padStart(2, '0')}E{String(e.episode).padStart(2, '0')}</td><td className="td">{e.title || '—'}</td>{seeS && <td className="td text-xs text-slate-400 truncate max-w-[280px]" title={e.source}>{e.direct_source && <Badge color="purple">direct</Badge>}{hasPerm('vod_view_servers') && srvNames(servers, e.server_ids, e.source) && <Badge color="blue"><HardDrive size={10} className="mr-1" />{srvNames(servers, e.server_ids, e.source)}</Badge>} {e.source}</td>}<td className="td text-right"><button className="btn-icon" onClick={() => setF(e)}><Pencil size={14} /></button><button className="btn-icon text-red-400" onClick={async () => { await del(`/episodes/${e.id}`); load(); }}><Trash2 size={14} /></button></td></tr></Fragment>)}</tbody></table></div>
     {!eps.length && <Empty text={t('Aucun épisode')} />}
   </Modal>;
 }
@@ -342,6 +348,7 @@ function VodBulkEdit({ open, type, ids = [], mass = false, cats, bouquets, onClo
 
 // ---------------- Épisodes (vue globale, filtres série / saison, édition de masse) ----------------
 export function Episodes() {
+  const { hasPerm } = useAuth();
   const [filters, setFilters] = useState({});
   const table = useTable('/episodes/list', { filters });
   const [seriesList, setSeriesList] = useState([]); const [seasons, setSeasons] = useState([]); const [edit, setEdit] = useState(null); const [bulk, setBulk] = useState(null); const [add, setAdd] = useState(null); const [busy, setBusy] = useState(false);
@@ -375,11 +382,11 @@ export function Episodes() {
   ];
   return <div>
     <PageHeader title={t('Épisodes')} sub={t('Tous les épisodes ({0}) — filtrez par série et saison, modifiez en masse', table.total)}><button className="btn-primary" onClick={openAdd}><Plus size={16} />{t('Ajouter un épisode')}</button></PageHeader>
-    <DataTable table={table} columns={columns} searchPlaceholder={t('Titre, série ou source…')}
+    <DataTable table={table} columns={visibleCols(columns, hasPerm)} searchPlaceholder={hasPerm('vod_view_sources') ? t('Titre, série ou source…') : t('Titre ou série…')}
       toolbar={<>
         <SearchSelect className="w-72" value={filters.series_id || ''} onChange={(v) => setFilters({ ...filters, series_id: v, season: '' })} allLabel={t('Toutes les séries')} placeholder={t('Rechercher une série…')} options={seriesList} />
         <Select className="!w-36" value={filters.season || ''} onChange={(e) => setFilters({ ...filters, season: e.target.value })} placeholder={t('Toutes saisons')} options={seasons.map((s) => ({ value: s, label: `Saison ${s}` }))} />
-        <Select className="!w-40" value={filters.direct_source || ''} onChange={(e) => setFilters({ ...filters, direct_source: e.target.value })} placeholder={t('Direct / relayé')} options={[{ value: 'true', label: t('Direct source') }, { value: 'false', label: t('Relayé') }]} />
+        {hasPerm('vod_view_sources') && <Select className="!w-40" value={filters.direct_source || ''} onChange={(e) => setFilters({ ...filters, direct_source: e.target.value })} placeholder={t('Direct / relayé')} options={[{ value: 'true', label: t('Direct source') }, { value: 'false', label: t('Relayé') }]} />}
       </>}
       bulk={[{ label: t('✎ Modifier…'), onClick: () => setBulk({ series_id: '', season: '', container: '', direct_source: '', shift_episode: '' }) }, { label: t('Supprimer'), danger: true, onClick: async (ids) => { if (await confirm(t('Supprimer {0} épisode(s) ?', ids.length))) { await post('/episodes/bulk-delete', { ids }); table.setSelected(new Set()); table.reload(); } } }]}
       actions={(r) => <><button className="btn-icon" onClick={() => setEdit({ ...r })}><Pencil size={16} /></button><button className="btn-icon text-red-400" onClick={async () => { if (await confirm(t('Supprimer cet épisode ?'))) { await del(`/episodes/${r.id}`); table.reload(); } }}><Trash2 size={16} /></button></>} />

@@ -32,7 +32,9 @@ import { trackSockets, startDrain } from './lib/drain.js';
 import { setOrphan } from './lib/rpc.js';
 import securityPlugin from './plugins/security.js';
 import { registerDomainRedirect } from './services/domainRedirect.js';
-import authPlugin, { ROLE_LEVEL } from './plugins/auth.js';
+import authPlugin, { ROLE_LEVEL, ancestorsOf } from './plugins/auth.js';
+import { maskResponse, maskDeep, isAdminUser } from './lib/visibility.js';
+import { hasPermission } from './lib/permissions.js';
 import * as sm from './services/streamManager.js';
 import { startStatsReporter } from './services/serverService.js';
 import { startEpgScheduler } from './services/epgService.js';
@@ -186,20 +188,9 @@ await app.register(authPlugin);
 // réponses API jamais mises en cache (navigateur, Cloudflare « cache everything »…) : une liste rafraîchie doit toujours être à jour
 app.addHook('onSend', async (req, reply) => { if (draining) reply.header('connection', 'close'); }); // fin de service : nginx ne réutilise pas cette connexion
 app.addHook('onSend', async (req, reply) => { if ((req.url.startsWith('/api/') || req.url.startsWith('/client/api/')) && !reply.getHeader('cache-control')) reply.header('Cache-Control', 'no-store'); });
-// Revendeurs / sous-revendeurs : jamais d'adresse IP des utilisateurs dans les réponses API (connexions, lines, activité, logs…)
-const IP_KEYS = new Set(['ip', 'last_ip', 'client_ip', 'remote_ip', 'issued_ip', 'bound_ip', 'ips', 'ip_list', 'ip_addresses', 'x_forwarded_for', 'peer_ip', 'user_ip', 'source_ip']);
-function stripIps(v, depth = 0) {
-  if (!v || typeof v !== 'object' || depth > 8) return v;
-  if (Array.isArray(v)) return v.map((x) => stripIps(x, depth + 1));
-  if (v instanceof Date) return v;
-  const out = {};
-  for (const [k, x] of Object.entries(v)) out[k] = IP_KEYS.has(k) ? (x == null ? x : Array.isArray(x) ? [] : '') : stripIps(x, depth + 1);
-  return out;
-}
-app.addHook('preSerialization', async (req, reply, payload) => {
-  if (!req.user || !req.url.startsWith('/api/') || ROLE_LEVEL[req.user.role] >= ROLE_LEVEL.admin) return payload;
-  return stripIps(payload);
-});
+// Revendeurs / sous-revendeurs : jamais d'adresse IP des utilisateurs dans les réponses API, et (3.25) seulement les informations que
+// leurs sous-droits autorisent. Point unique : lib/visibility.js retire les champs selon l'adresse appelée, avant l'envoi au navigateur.
+app.addHook('preSerialization', async (req, reply, payload) => (req.user && req.url.startsWith('/api/') ? maskResponse(req.user, req.url, payload, reply.statusCode) : payload));
 app.setErrorHandler((err, req, reply) => {
   if (err.validation) return reply.code(400).send({ error: 'Requête invalide', details: err.validation });
   if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: err.message });
@@ -295,7 +286,9 @@ if (!config.isEdge) {
 
     // ---- WebSocket temps réel : un seul calcul de tick partagé par tous les clients connectés ----
     const sockets = new Set();
-    const broadcast = (type, data, filter) => { const msg = JSON.stringify({ type, data }); for (const s of sockets) { if (!filter || filter(s.user)) { try { s.send(msg); } catch {} } } };
+    const broadcast = (type, data, filter, map) => { const msg = JSON.stringify({ type, data }); for (const s of sockets) { if (!filter || filter(s.user)) { try { s.send(map ? JSON.stringify({ type, data: map(s.user, data) }) : msg); } catch {} } } };
+    // 3.25 — un compte non admin ne reçoit ni le total des connexions du panel, ni les serveurs (sauf s'il les gère, avec ses sous-droits)
+    const tickFor = (u, d) => (isAdminUser(u) ? d : { ts: d.ts, servers: hasPermission(u, 'servers_manage') ? maskDeep('server', u, d.servers) : [] });
     redisSub.on('message', (channel, msg) => {
       if (!sockets.size) return;
       try {
@@ -314,7 +307,7 @@ if (!config.isEdge) {
           servers.push({ ...s, stats: st && st.ts ? Object.fromEntries(Object.entries(st).map(([k, v]) => [k, v !== '' && !isNaN(v) ? Number(v) : v])) : null });
         }
         const connections = await redis.scard('conns:all');
-        broadcast('tick', { servers, connections, ts: Date.now() });
+        broadcast('tick', { servers, connections, ts: Date.now() }, null, tickFor);
       } catch {}
     };
     tickLoop();
@@ -325,9 +318,11 @@ if (!config.isEdge) {
       // 3.14.2 — le compte est vérifié en base (actif, rôle actuel) et le canal se ferme à l'expiration du jeton : le navigateur se reconnecte
       // avec un jeton frais. Avant, un compte désactivé ou rétrogradé gardait les journaux en direct tant que l'onglet restait ouvert.
       const until = setTimeout(() => { try { socket.close(4001, 'expired'); } catch {} }, Math.max(1000, Number(user.exp) * 1000 - Date.now())); until.unref?.();
-      one('SELECT status, role FROM users WHERE id=$1', [user.id]).then((u) => {
+      one('SELECT status, role, permissions, group_permissions FROM users WHERE id=$1', [user.id]).then(async (u) => {
         if (!u || u.status !== 'active') { try { socket.close(4001, 'unauthorized'); } catch {} return; }
-        user.role = u.role; socket.user = user; sockets.add(socket);
+        user.role = u.role; user.permissions = u.permissions || {}; user.group_permissions = u.group_permissions || null;
+        user.ancestors = isAdminUser(user) ? [] : await ancestorsOf(user.id);
+        socket.user = user; sockets.add(socket);
       }).catch(() => { try { socket.close(1011, 'error'); } catch {} });
       socket.on('close', () => { clearTimeout(until); sockets.delete(socket); });
       socket.on('error', () => sockets.delete(socket));

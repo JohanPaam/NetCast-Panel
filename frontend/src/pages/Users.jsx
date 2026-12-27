@@ -1,6 +1,6 @@
 import { t } from '../lib/i18n.js';
 import { useEffect, useState } from 'react';
-import { Plus, Pencil, Trash2, Coins, History } from 'lucide-react';
+import { Plus, Pencil, Trash2, Coins, History, Eye } from 'lucide-react';
 import { get, post, put, del, fmtDate } from '../lib/api.js';
 import { useAuth, ROLE_LEVEL } from '../lib/auth.jsx';
 import { roleCounts, byRole } from '../lib/userRoles.js';
@@ -15,6 +15,8 @@ export default function Users({ staff = false }) {
   const [groups, setGroups] = useState([]); useEffect(() => { if (hasRole('admin')) get('/users/groups').then(setGroups).catch(() => {}); }, []);
   const [all, setRows] = useState([]); const [role, setRole] = useState(''); const rows = byRole(all, role); const counts = roleCounts(all); const [q, setQ] = useState(''); const [edit, setEdit] = useState(null); const [credit, setCredit] = useState(null); const [hist, setHist] = useState(null);
   const toast = useToast(); const [confirm, confirmDialog] = useConfirm();
+  // 3.25 — aperçu en lecture seule : la fenêtre est ouverte tout de suite (sinon le navigateur la bloque), puis reçoit le jeton
+  const viewAs = async (r) => { const w = window.open('about:blank', '_blank'); try { const v = await post(`/users/${r.id}/view-as`); if (w) { w.opener = null; w.location.href = `/#view=${v.access}`; } } catch (e) { if (w) w.close(); toast.error(e); } };
   const load = () => get(`/users${q ? `?q=${encodeURIComponent(q)}` : ''}`).then(setRows).catch((e) => toast.error(e));
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q]);
   const roles = user.role === 'superadmin' ? ['superadmin', 'admin', 'reseller', 'subreseller'] : user.role === 'admin' ? ['reseller', 'subreseller'] : ['subreseller'];
@@ -44,6 +46,7 @@ export default function Users({ staff = false }) {
           <td className="td text-right whitespace-nowrap">
             <button className="btn-icon text-amber-400" title={t('Crédits')} onClick={() => setCredit({ ...r, amount: 10, reason: '' })}><Coins size={16} /></button>
             <button className="btn-icon" title={t('Historique crédits')} onClick={() => setHist(r)}><History size={16} /></button>
+            {hasRole('superadmin') && r.role !== 'superadmin' && r.status === 'active' && <button className="btn-icon" title={t('Voir le panel comme ce compte (lecture seule)')} aria-label={t('Voir le panel comme ce compte (lecture seule)')} onClick={() => viewAs(r)}><Eye size={16} /></button>}
             {ROLE_LEVEL[user.role] > ROLE_LEVEL[r.role] && <><button className="btn-icon" onClick={() => setEdit({ ...r, password: '', allowed_ips: (r.allowed_ips || []).join('\n') })}><Pencil size={16} /></button>
               <button className="btn-icon text-red-400" onClick={async () => { if (await confirm(t('Supprimer "{0}" ? Ses lines seront réattribuées au parent.', r.username))) { await del(`/users/${r.id}`); load(); } }}><Trash2 size={16} /></button></>}
           </td></tr>)}</tbody></table>{!rows.length && <Empty text={t('Aucun utilisateur')} />}</div>
@@ -91,34 +94,53 @@ export default function Users({ staff = false }) {
  *  (admin = tout, revendeur = rien) ; on peut retirer un droit à un admin ou en accorder un à un revendeur. */
 // group : édition d'un groupe (base = rien, seules les cases cochées sont accordées) ; base : droits du groupe de l'utilisateur, qui remplacent le défaut du rôle
 export function PermissionsSection({ edit, setEdit, group = false, base = null }) {
-  const [catalog, setCatalog] = useState(null);
+  const [catalog, setCatalog] = useState(null); const [openSub, setOpenSub] = useState({});
   useEffect(() => { get('/users/permissions').then(setCatalog).catch(() => setCatalog([])); }, []);
   const roleDefault = !group && ROLE_LEVEL[edit.role] >= ROLE_LEVEL.admin;
-  const def = (k) => (base && typeof base[k] === 'boolean' ? base[k] : roleDefault);
+  // 3.25 — sous-droits (informations affichées) : réservés aux revendeurs ; accordés par défaut, sauf les informations sensibles
+  const subDef = {}; for (const g of catalog || []) for (const i of g.items) { if (g.info) subDef[i.key] = !i.sensitive; for (const s of i.sub || []) subDef[s.key] = !s.sensitive; }
+  const def = (k) => (base && typeof base[k] === 'boolean' ? base[k] : roleDefault || !!subDef[k]);
   const perms = edit.permissions || {};
   const effective = (k) => (typeof perms[k] === 'boolean' ? perms[k] : def(k));
   const toggle = (k, v) => setEdit((prev) => { const next = { ...(prev.permissions || {}) }; if (v === def(k)) delete next[k]; else next[k] = v; return { ...prev, permissions: next }; });
   const setGroup = (items, v) => setEdit((prev) => { const next = { ...(prev.permissions || {}) }; for (const { key } of items) { if (v === def(key)) delete next[key]; else next[key] = v; } return { ...prev, permissions: next }; });
   const overrides = Object.keys(perms).length;
   if (!catalog) return null;
+  const mark = (key) => !group && typeof perms[key] === 'boolean' && <span className="ml-1 text-[10px] text-amber-400" title={t('Exception propre à ce compte')}>●</span>;
+  const box = (key, label, sensitive, disabled) => <label key={key} className={`flex items-start gap-2 text-sm ${disabled ? 'opacity-50' : 'cursor-pointer'}`}>
+    <input type="checkbox" className="accent-indigo-500 mt-0.5" disabled={disabled} checked={!disabled && effective(key)} onChange={(e) => toggle(key, e.target.checked)} />
+    <span className={typeof perms[key] === 'boolean' ? 'text-slate-100' : 'text-slate-300'}>{t(label)}{sensitive && <span className="ml-1.5 px-1 rounded bg-amber-500/15 text-amber-300 text-[10px] whitespace-nowrap">{t('sensible')}</span>}{mark(key)}</span>
+  </label>;
+  const links = (items) => <div className="flex gap-1 shrink-0"><button type="button" className="text-[11px] text-accent hover:underline" onClick={() => setGroup(items, true)}>{t('Tout')}</button><span className="text-slate-600 text-[11px]">·</span><button type="button" className="text-[11px] text-accent hover:underline" onClick={() => setGroup(items, false)}>{t('Rien')}</button></div>;
   return <div className="sm:col-span-2 border border-line rounded-lg p-4 space-y-4">
     <div className="flex items-center justify-between gap-2 flex-wrap">
       <div>
         <div className="text-sm font-semibold">{t('Permissions')}</div>
         <p className="text-xs text-slate-500">{group ? t('Cochez les droits accordés aux membres du groupe. Tout ce qui n\'est pas coché leur est refusé, même pour un admin.') : base ? t('Les droits de son groupe s\'appliquent. Cochez ou décochez ici pour faire une exception sur ce compte.') : roleDefault ? t('Un admin a tous les droits par défaut : décochez ceux que vous voulez lui retirer.') : t('Un revendeur n\'a aucun de ces droits par défaut : cochez ceux que vous voulez lui accorder (le menu correspondant apparaît dans son panel).')}</p>
+        {!roleDefault && <p className="text-xs text-slate-500 mt-1">{t('Sous chaque droit « Voir… », choisissez les informations affichées aux revendeurs. Les informations sensibles (liens sources, chemins de fichiers, serveurs) restent masquées tant que vous ne les cochez pas.')}</p>}
       </div>
       {overrides > 0 && !group && <button type="button" className="btn-secondary !py-1 text-xs" onClick={() => setEdit((prev) => ({ ...prev, permissions: {} }))}>{base ? t('Revenir aux droits du groupe ({0})', overrides) : t('Rétablir les défauts du rôle ({0})', overrides)}</button>}
     </div>
-    {catalog.map(({ group, items }) => { const on = items.filter(({ key }) => effective(key)).length; return <div key={group} className="space-y-2">
+    {catalog.filter((g) => !(g.info && roleDefault)).map(({ group: name, items }) => { const on = items.filter(({ key }) => effective(key)).length; return <div key={name} className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-xs font-medium text-slate-400 uppercase tracking-wide">{t(group)} <span className="normal-case tracking-normal text-slate-500">({on}/{items.length})</span></div>
-        <div className="flex gap-1"><button type="button" className="text-[11px] text-accent hover:underline" onClick={() => setGroup(items, true)}>{t('Tout')}</button><span className="text-slate-600 text-[11px]">·</span><button type="button" className="text-[11px] text-accent hover:underline" onClick={() => setGroup(items, false)}>{t('Rien')}</button></div>
+        <div className="text-xs font-medium text-slate-400 uppercase tracking-wide">{t(name)} <span className="normal-case tracking-normal text-slate-500">({on}/{items.length})</span></div>
+        {links(items)}
       </div>
       <div className="grid sm:grid-cols-2 gap-x-4 gap-y-1.5">
-        {items.map(({ key, label }) => <label key={key} className="flex items-start gap-2 text-sm cursor-pointer">
-          <input type="checkbox" className="accent-indigo-500 mt-0.5" checked={effective(key)} onChange={(e) => toggle(key, e.target.checked)} />
-          <span className={typeof perms[key] === 'boolean' ? 'text-slate-100' : 'text-slate-300'}>{t(label)}{!group && typeof perms[key] === 'boolean' && <span className="ml-1 text-[10px] text-amber-400" title={t('Exception propre à ce compte')}>●</span>}</span>
-        </label>)}
+        {items.map(({ key, label, sensitive, sub }) => {
+          if (!sub?.length || roleDefault) return box(key, label, sensitive, false);
+          const parentOn = effective(key), open = !!openSub[key], n = sub.filter((s) => effective(s.key)).length;
+          return <div key={key} className="sm:col-span-2 rounded-lg border border-line/70 px-3 py-2 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {box(key, label, sensitive, false)}
+              <button type="button" className="text-[11px] text-accent hover:underline inline-flex items-center gap-1" aria-expanded={open} onClick={() => setOpenSub((o) => ({ ...o, [key]: !open }))}>{open ? '▾' : '▸'} {t('Informations affichées')} ({parentOn ? n : 0}/{sub.length})</button>
+            </div>
+            {open && <div className="pl-6 space-y-2">
+              <div className="flex items-center justify-between gap-2"><span className="text-[11px] text-slate-500">{parentOn ? t('Décochez une information pour la masquer à ce compte.') : t('Cochez d\'abord le droit principal.')}</span>{parentOn && links(sub)}</div>
+              <div className="grid sm:grid-cols-2 gap-x-4 gap-y-1.5">{sub.map((s) => box(s.key, s.label, s.sensitive, !parentOn))}</div>
+            </div>}
+          </div>;
+        })}
       </div>
     </div>; })}
   </div>;

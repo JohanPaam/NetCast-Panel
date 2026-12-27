@@ -318,13 +318,14 @@ export function WelcomeMailButton({ line, lastAt, onSent, small }) {
   </div>;
 }
 function LineDetail({ line, onClose }) {
+  const { hasPerm } = useAuth(); const net = hasPerm('conn_network'); // 3.25 — sous-droits des connexions
   const [tab, setTab] = useState('links'); const [out, setOut] = useState(null); const [info, setInfo] = useState(null); const [activity, setActivity] = useState([]); const [diag, setDiag] = useState(null); const [diagBusy, setDiagBusy] = useState(false);
-  useEffect(() => { if (!line) return; setTab('links'); setDiag(null); get(`/lines/${line.id}/outputs`).then(setOut); get(`/lines/${line.id}`).then(setInfo); get(`/lines/${line.id}/activity`).then(setActivity); }, [line]);
+  useEffect(() => { if (!line) return; setTab('links'); setDiag(null); get(`/lines/${line.id}/outputs`).then(setOut); get(`/lines/${line.id}`).then(setInfo); if (hasPerm('lines_activity')) get(`/lines/${line.id}/activity`).then(setActivity).catch(() => setActivity([])); else setActivity([]); }, [line]);
   const runDiag = async () => { setDiagBusy(true); try { setDiag(await post(`/lines/${line.id}/diagnose`, {})); } catch (e) { setDiag({ error: e.message, steps: [] }); } finally { setDiagBusy(false); } };
   if (!line) return null;
   return (
     <Modal open={!!line} onClose={onClose} title={t('Line {0}', line.username)} size="lg">
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'links', label: t('Liens & sorties') }, { value: 'conn', label: t('Connexions ({0})', info?.connections?.length ?? 0) }, { value: 'activity', label: t('Activité') }, { value: 'diag', label: t('Diagnostic') }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'links', label: t('Liens & sorties') }, { value: 'conn', label: t('Connexions ({0})', info?.connections?.length ?? 0) }, { value: 'activity', label: t('Activité') }, { value: 'diag', label: t('Diagnostic') }].filter((x) => (x.value !== 'conn' || hasPerm('conn_view')) && (x.value !== 'activity' || hasPerm('lines_activity')))} />
       {tab === 'links' && out && <div className="space-y-4 text-sm">
         <div className="rounded-lg border border-line bg-bg-3/60 p-3 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-slate-400"><div>{t('Expiration :')} <b className="text-slate-200">{fmtDay(line.exp_date) || t('illimitée')}</b>{line.email ? <> · {line.email}</> : <span className="text-amber-400"> · {t('sans e-mail')}</span>}</div></div>
@@ -349,8 +350,8 @@ function LineDetail({ line, onClose }) {
           <button className="text-xs text-red-400 hover:underline" onClick={async () => { await post(`/lines/connections/${c.connId}/kill`); setInfo(await get(`/lines/${line.id}`)); }}>couper</button>
         </div>)}
       </div>}
-      {tab === 'activity' && <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th className="th">{t('Début')}</th><th className="th">{t('Contenu')}</th><th className="th">IP</th><th className="th">ISP</th><th className="th">{t('Agent')}</th><th className="th">{t('Durée')}</th></tr></thead>
-        <tbody>{activity.map((a) => <tr key={a.id}><td className="td">{fmtDate(a.started_at)}</td><td className="td">{a.stream_name || `${a.stream_type} #${a.stream_id}`}</td><td className="td font-mono">{a.ip} {a.country}</td><td className="td">{a.isp || '—'}</td><td className="td truncate max-w-[160px]" title={a.user_agent}>{a.user_agent}</td><td className="td">{a.ended_at ? fmtDuration((new Date(a.ended_at) - new Date(a.started_at)) / 1000) : <Badge color="green" dot>en cours</Badge>}</td></tr>)}</tbody></table>
+      {tab === 'activity' && <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th className="th">{t('Début')}</th><th className="th">{t('Contenu')}</th><th className="th">IP</th>{net && <><th className="th">ISP</th><th className="th">{t('Agent')}</th></>}<th className="th">{t('Durée')}</th></tr></thead>
+        <tbody>{activity.map((a) => <tr key={a.id}><td className="td">{fmtDate(a.started_at)}</td><td className="td">{a.stream_name || `${a.stream_type} #${a.stream_id}`}</td><td className="td font-mono">{a.ip} {a.country}</td>{net && <><td className="td">{a.isp || '—'}</td><td className="td truncate max-w-[160px]" title={a.user_agent}>{a.user_agent}</td></>}<td className="td">{a.ended_at ? fmtDuration((new Date(a.ended_at) - new Date(a.started_at)) / 1000) : <Badge color="green" dot>en cours</Badge>}</td></tr>)}</tbody></table>
         {!activity.length && <p className="text-sm text-slate-500 p-4">{t('Aucune activité.')}</p>}</div>}
       {tab === 'diag' && <div className="space-y-3 text-sm">
         <p className="text-xs text-slate-400">{t('Teste depuis le serveur, avec les identifiants de cette line et l\'URL publique : player_api, playlist HLS, un segment, puis le flux MPEG-TS (temps de premier octet et débit). Utile quand une application charge lentement ou pas du tout.')}</p>

@@ -14,7 +14,8 @@ import { redis } from '../lib/redis.js';
 import { getSetting } from '../lib/settings.js';
 import { randomString, hashPassword } from '../lib/crypto.js';
 import { sysLog } from '../lib/logger.js';
-import { ROLE_LEVEL } from '../plugins/auth.js';
+import { ROLE_LEVEL, ancestorsOf } from '../plugins/auth.js';
+import { maskDeep, stripIps } from '../lib/visibility.js';
 import { ipInCidr } from '../plugins/security.js';
 import { invalidateLine, killLineConnections, activeConnections, allConnections, allConnectionsCount } from '../services/lineAuth.js';
 import { debit, addMonths } from '../routes/lines.js';
@@ -103,6 +104,7 @@ export default async function adminApiRoutes(app) {
     const user = await one(`SELECT * FROM users WHERE api_key=$1 AND status='active'`, [key]);
     if (!user) { const { registerFailure } = await import('../plugins/security.js'); await registerFailure(req.ip, 'api'); throw new ApiError('api_key invalide', 401); }
     if (user.api_allowed_ips?.length && !user.api_allowed_ips.some((c) => ipInCidr(req.ip, c))) throw new ApiError('IP non autorisée pour cette clé', 403);
+    if (!isAdmin(user)) user.ancestors = await ancestorsOf(user.id); // 3.25 — jamais plus de droits que son revendeur parent
     return { user, q };
   }
 
@@ -290,7 +292,7 @@ export default async function adminApiRoutes(app) {
     delete_category: async ({ user, q }) => { if (!isAdmin(user)) throw new ApiError('admin requis', 403); await query('DELETE FROM categories WHERE id=$1', [q.id]); await cacheDelPattern('cat:*'); return { id: Number(q.id), deleted: true }; },
 
     // --- bouquets / packages ---
-    get_bouquets: async () => many('SELECT id, name AS bouquet_name, stream_ids AS bouquet_channels, movie_ids AS bouquet_movies, series_ids AS bouquet_series, sort_order FROM bouquets ORDER BY sort_order, id'),
+    get_bouquets: async ({ user }) => { const only = !isAdmin(user) && user.allowed_bouquet_ids?.length ? user.allowed_bouquet_ids : null; return many(`SELECT id, name AS bouquet_name, stream_ids AS bouquet_channels, movie_ids AS bouquet_movies, series_ids AS bouquet_series, sort_order FROM bouquets ${only ? 'WHERE id = ANY($1)' : ''} ORDER BY sort_order, id`, only ? [only] : []); },
     create_bouquet: async ({ user, q }) => { if (!isAdmin(user)) throw new ApiError('admin requis', 403); const r = await one('INSERT INTO bouquets (name, stream_ids, movie_ids, series_ids, sort_order) VALUES ($1,$2,$3,$4,$5) RETURNING *', [q.bouquet_name || q.name, ints(q.bouquet_channels ?? q.stream_ids), ints(q.bouquet_movies ?? q.movie_ids), ints(q.bouquet_series ?? q.series_ids), Number(q.sort_order) || 0]); await cacheDelPattern('line:content:*'); return r; },
     edit_bouquet: async ({ user, q }) => { if (!isAdmin(user)) throw new ApiError('admin requis', 403); const r = await one(`UPDATE bouquets SET name = COALESCE($2, name), stream_ids = COALESCE($3, stream_ids), movie_ids = COALESCE($4, movie_ids), series_ids = COALESCE($5, series_ids) WHERE id=$1 RETURNING *`, [q.id, q.bouquet_name || q.name || null, (q.bouquet_channels ?? q.stream_ids) !== undefined ? ints(q.bouquet_channels ?? q.stream_ids) : null, (q.bouquet_movies ?? q.movie_ids) !== undefined ? ints(q.bouquet_movies ?? q.movie_ids) : null, (q.bouquet_series ?? q.series_ids) !== undefined ? ints(q.bouquet_series ?? q.series_ids) : null]); if (!r) throw new ApiError('Bouquet introuvable', 404); await cacheDelPattern('line:content:*'); return r; },
     delete_bouquet: async ({ user, q }) => { if (!isAdmin(user)) throw new ApiError('admin requis', 403); await query('DELETE FROM bouquets WHERE id=$1', [q.id]); await cacheDelPattern('line:content:*'); return { id: Number(q.id), deleted: true }; },
@@ -306,7 +308,7 @@ export default async function adminApiRoutes(app) {
       const scope = await scopeOf(app, user);
       let conns = await allConnections(scope ? {} : { limit: Math.min(Number(q.limit) || 1000, 10000), offset: Number(q.offset) || 0 });
       if (scope) { const owners = new Set((await many('SELECT id FROM lines WHERE owner_id = ANY($1)', [scope])).map((o) => String(o.id))); conns = conns.filter((c) => owners.has(String(c.line_id))); }
-      return { total: await allConnectionsCount(), connections: conns };
+      return { total: scope ? conns.length : await allConnectionsCount(), connections: conns };
     },
     activity_logs: async ({ user, q }) => { if (!isAdmin(user)) throw new ApiError('admin requis', 403); return many(`SELECT a.*, u.username FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT ${Math.min(Number(q.limit) || 200, 5000)} OFFSET ${Number(q.offset) || 0}`); },
     client_logs: async ({ app, user, q }) => { const scope = await scopeOf(app, user); const params = []; const where = []; if (scope) { params.push(scope); where.push(`l.owner_id = ANY($${params.length})`); } if (q.id || q.line_id) { params.push(Number(q.id || q.line_id)); where.push(`a.line_id = $${params.length}`); } return many(`SELECT a.*, l.username FROM line_activity a JOIN lines l ON l.id=a.line_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.id DESC LIMIT ${Math.min(Number(q.limit) || 200, 5000)}`, params); },
@@ -342,7 +344,9 @@ export default async function adminApiRoutes(app) {
       if (mapped) { legacy = true; action = mapped; if (q.user_data?.id) q.id = q.user_data.id; }
       const fn = actions[action];
       if (!fn) throw new ApiError(`action inconnue : ${action || '(vide)'} — actions : ${Object.keys(actions).join(', ')}`, 400);
-      const data = await fn({ app, user, q, req });
+      // 3.25 — même masquage que le panel : pas d'adresse IP, pas de note admin, sous-droits des connexions
+      const raw = await fn({ app, user, q, req });
+      const data = isAdmin(user) ? raw : maskDeep('api', user, stripIps(raw));
       if (!/^(get_|user_info|server_info|live_connections|stats|credit_logs|.*_logs$|stream_errors|watch_output)/.test(action)) sysLog('api', `${user.username} : ${action}${q.id ? ' #' + q.id : ''}${q.username ? ' ' + q.username : ''}`, { meta: { ip: req.ip, action } });
       return legacy ? { result: true, data } : { status: 'STATUS_SUCCESS', data };
     } catch (e) {

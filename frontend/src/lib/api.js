@@ -1,10 +1,16 @@
 import { locale, t } from './i18n.js';
 // Client API : JWT en mémoire + localStorage, refresh automatique, helpers
-let access = localStorage.getItem('access') || null;
-let refresh = localStorage.getItem('refresh') || null;
+// 3.25 — aperçu « voir le panel comme ce compte » : jeton en lecture seule reçu dans l'adresse (#view=…), gardé pour CET onglet seulement
+// (sessionStorage). Les autres onglets gardent la session du superadmin ; rien n'est écrit dans localStorage pendant l'aperçu.
+const VIEW = (() => { try { const m = /^#view=(.+)$/.exec(window.location.hash); if (m) { sessionStorage.setItem('view_access', m[1]); window.history.replaceState(null, '', window.location.pathname); } return sessionStorage.getItem('view_access'); } catch { return null; } })();
+export const viewOnly = () => !!VIEW;
+export const endView = () => { try { sessionStorage.removeItem('view_access'); } catch {} window.close(); window.location.href = '/'; };
+let access = VIEW || localStorage.getItem('access') || null;
+let refresh = VIEW ? null : localStorage.getItem('refresh') || null;
 let refreshing = null;
 
 export const setTokens = (a, r) => {
+  if (VIEW) { if (!a) endView(); return; }
   access = a; refresh = r;
   if (a) localStorage.setItem('access', a); else localStorage.removeItem('access');
   if (r) localStorage.setItem('refresh', r); else localStorage.removeItem('refresh');
@@ -12,7 +18,7 @@ export const setTokens = (a, r) => {
 export const getAccess = () => access;
 
 // Plusieurs onglets : les jetons sont partagés via localStorage ; un autre onglet peut déjà avoir rafraîchi
-window.addEventListener('storage', (e) => { if (e.key === 'access') access = e.newValue; if (e.key === 'refresh') refresh = e.newValue; });
+window.addEventListener('storage', (e) => { if (VIEW) return; if (e.key === 'access') access = e.newValue; if (e.key === 'refresh') refresh = e.newValue; });
 async function doRefresh() {
   const stored = localStorage.getItem('refresh'); if (stored && stored !== refresh) { refresh = stored; access = localStorage.getItem('access'); }
   if (!refresh) throw new Error('no refresh');
@@ -30,6 +36,7 @@ export async function api(path, { method = 'GET', body, raw = false, retry = tru
   let payload = body;
   if (body && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   const res = await fetch(`/api${path}`, { method, headers, body: payload });
+  if (res.status === 401 && VIEW) { endView(); throw new Error(t('Aperçu terminé')); } // jeton d'aperçu expiré (15 minutes)
   if (res.status === 401 && retry && refresh) {
     try { await doRefresh(); return api(path, { method, body, raw, retry: false }); }
     catch { setTokens(null, null); window.dispatchEvent(new Event('auth:logout')); throw new Error('Session expirée'); }

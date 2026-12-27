@@ -1,5 +1,6 @@
 // /api/vod : films, séries, épisodes, TMDB, imports massifs
 import { registerCrud } from '../lib/crud.js';
+import { hiddenTest } from '../lib/visibility.js';
 import { one, many, query, tx } from '../db/pool.js';
 import { cacheDelPattern } from '../lib/redis.js';
 import * as tmdb from '../services/tmdbService.js';
@@ -40,7 +41,7 @@ async function withTmdbMeta(kind, b, currentTmdbId) {
 const currentTmdbId = async (table, id) => (await one(`SELECT tmdb_id FROM ${table} WHERE id=$1`, [id]))?.tmdb_id ?? null;
 
 export async function movieRoutes(app) {
-  registerCrud(app, { guards: { read: app.requirePermission('vod_view'), create: app.requirePermission('vod_create'), update: app.requirePermission('vod_edit'), delete: app.requirePermission('vod_delete'), bulk: app.requirePermission('vod_edit', 'vod_delete') }, table: 'movies', fields: MOVIE_FIELDS, search: ['movies.name', 'movies.imdb_id', 'movies.source', 'movies.tmdb_id'], invalidate: ['cat:movie*'],
+  registerCrud(app, { guards: { read: app.requirePermission('vod_view'), create: app.requirePermission('vod_create'), update: app.requirePermission('vod_edit'), delete: app.requirePermission('vod_delete'), bulk: app.requirePermission('vod_edit', 'vod_delete') }, table: 'movies', fields: MOVIE_FIELDS, hidden: (req) => hiddenTest('vod', req.user), filterCols: { cat: 'category_id', bouquet: 'bouquet_ids', server: 'server_ids' }, search: ['movies.name', 'movies.imdb_id', 'movies.source', 'movies.tmdb_id'], invalidate: ['cat:movie*'],
     customFilters: { cat: (v, params) => { if (v === 'none') return "(movies.category_id IS NULL AND COALESCE(array_length(movies.category_ids, 1), 0) = 0)"; params.push(Number(v) || 0); return `(movies.category_id = $${params.length} OR $${params.length} = ANY(movies.category_ids))`; }, bouquet: (v, params) => { if (v === 'none') return 'NOT EXISTS (SELECT 1 FROM bouquets b WHERE movies.id = ANY(b.movie_ids))'; params.push(Number(v) || 0); return `movies.id = ANY(SELECT unnest(movie_ids) FROM bouquets WHERE id = $${params.length})`; }, server: (v, params) => { params.push(Number(v) || 0); return `$${params.length} = ANY(movies.server_ids)`; } },
     listSelect: `movies.*, c.name AS category_name, ${categoryNamesSql('movies')}, ${bouquetIdsSql('movie', 'movies')}`, listJoin: 'LEFT JOIN categories c ON c.id = movies.category_id',
     beforeCreate: async (b) => { const d = await withTmdbMeta('movie', b || {}, null); return { ...d, ...normalizeCategories(d) }; },
@@ -76,7 +77,7 @@ export async function movieRoutes(app) {
 }
 
 export async function seriesRoutes(app) {
-  registerCrud(app, { guards: { read: app.requirePermission('vod_view'), create: app.requirePermission('vod_create'), update: app.requirePermission('vod_edit'), delete: app.requirePermission('vod_delete'), bulk: app.requirePermission('vod_edit', 'vod_delete') }, table: 'series', fields: SERIES_FIELDS, search: ['series.name', 'series.tmdb_id'], invalidate: ['cat:series*'],
+  registerCrud(app, { guards: { read: app.requirePermission('vod_view'), create: app.requirePermission('vod_create'), update: app.requirePermission('vod_edit'), delete: app.requirePermission('vod_delete'), bulk: app.requirePermission('vod_edit', 'vod_delete') }, table: 'series', hidden: (req) => hiddenTest('vod', req.user), filterCols: { cat: 'category_id', bouquet: 'bouquet_ids', server: 'server_ids' }, fields: SERIES_FIELDS, search: ['series.name', 'series.tmdb_id'], invalidate: ['cat:series*'],
     customFilters: { cat: (v, params) => { if (v === 'none') return "(series.category_id IS NULL AND COALESCE(array_length(series.category_ids, 1), 0) = 0)"; params.push(Number(v) || 0); return `(series.category_id = $${params.length} OR $${params.length} = ANY(series.category_ids))`; }, bouquet: (v, params) => { if (v === 'none') return 'NOT EXISTS (SELECT 1 FROM bouquets b WHERE series.id = ANY(b.series_ids))'; params.push(Number(v) || 0); return `series.id = ANY(SELECT unnest(series_ids) FROM bouquets WHERE id = $${params.length})`; } },
     listSelect: `series.*, c.name AS category_name, ${categoryNamesSql('series')}, ${bouquetIdsSql('series', 'series')}, (SELECT count(*)::int FROM episodes e WHERE e.series_id = series.id) AS episodes_count, (SELECT count(DISTINCT e.season)::int FROM episodes e WHERE e.series_id = series.id) AS seasons_count`, sortCols: { episodes_count: '(SELECT count(*)::int FROM episodes e WHERE e.series_id = series.id)', seasons_count: '(SELECT count(DISTINCT e.season)::int FROM episodes e WHERE e.series_id = series.id)', rating: 'series.rating' }, listJoin: 'LEFT JOIN categories c ON c.id = series.category_id',
     beforeCreate: async (b) => { const d = await withTmdbMeta('series', b || {}, null); return { ...d, ...normalizeCategories(d) }; },
@@ -150,10 +151,11 @@ export async function episodeRoutes(app) {
   app.get('/list', { preHandler: app.requirePermission('vod_view') }, async (req) => {
     const { q = '', page = 1, limit = 50, series_id, season, direct_source, sort, dir } = req.query;
     const params = []; const where = [];
-    if (q) { params.push(`%${q}%`); where.push(`(e.title ILIKE $${params.length} OR s.name ILIKE $${params.length} OR e.source ILIKE $${params.length})`); }
+    const hid = hiddenTest('vod', req.user); // 3.25 — lien source masqué : ni recherche ni filtre dessus
+    if (q) { params.push(`%${q}%`); where.push(`(e.title ILIKE $${params.length} OR s.name ILIKE $${params.length}${hid?.('source') ? '' : ` OR e.source ILIKE $${params.length}`})`); }
     if (series_id) { params.push(Number(series_id)); where.push(`e.series_id = $${params.length}`); }
     if (season) { params.push(Number(season)); where.push(`e.season = $${params.length}`); }
-    if (direct_source === 'true' || direct_source === 'false') where.push(`e.direct_source = ${direct_source}`);
+    if (!hid?.('direct_source') && (direct_source === 'true' || direct_source === 'false')) where.push(`e.direct_source = ${direct_source}`);
     const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
     const cols = { id: 'e.id', title: 'e.title', season: 'e.season', episode: 'e.episode', series_name: 's.name', added_at: 'e.added_at' };
     const order = cols[sort] ? `${cols[sort]} ${dir === 'asc' ? 'ASC' : 'DESC'}` : 'e.id DESC';
@@ -211,7 +213,7 @@ export async function episodeRoutes(app) {
     if (d.title !== undefined) d.title = String(d.title).slice(0, 255);
     return d;
   };
-  registerCrud(app, { guards: { read: app.requirePermission('vod_view'), create: app.requirePermission('vod_create'), update: app.requirePermission('vod_edit'), delete: app.requirePermission('vod_delete'), bulk: app.requirePermission('vod_edit', 'vod_delete') }, table: 'episodes', fields: EP_FIELDS, search: ['episodes.title', 'episodes.source'], orderBy: 'series_id, season, episode', invalidate: ['cat:series*'],
+  registerCrud(app, { guards: { read: app.requirePermission('vod_view'), create: app.requirePermission('vod_create'), update: app.requirePermission('vod_edit'), delete: app.requirePermission('vod_delete'), bulk: app.requirePermission('vod_edit', 'vod_delete') }, table: 'episodes', fields: EP_FIELDS, hidden: (req) => hiddenTest('vod', req.user), filterCols: { cat: 'category_id', bouquet: 'bouquet_ids', server: 'server_ids' }, search: ['episodes.title', 'episodes.source'], orderBy: 'series_id, season, episode', invalidate: ['cat:series*'],
     beforeCreate: (b) => prepareEpisode(b), beforeUpdate: async (b, req) => prepareEpisode(b, await one('SELECT * FROM episodes WHERE id=$1', [req.params.id])) });
 }
 

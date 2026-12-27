@@ -25,6 +25,8 @@ export function presetRange(key, custom) {
   }
 }
 
+// 3.25 — onglets soumis à un sous-droit (les autres restent ouverts à tout compte)
+const TAB_PERM = { '/audience/channels': 'stats_channels', '/audience/vod': 'stats_vod', '/audience/lines': 'stats_lines', '/audience/live': 'stats_live' };
 const TABS = () => [
   { to: '/audience', end: true, label: t('Vue d\'ensemble'), icon: LayoutDashboard },
   { to: '/audience/channels', label: t('Chaînes'), icon: Tv },
@@ -36,7 +38,7 @@ const TABS = () => [
 ];
 
 export default function AudienceLayout() {
-  const { hasRole } = useAuth(); const admin = hasRole('admin');
+  const { hasRole, hasPerm } = useAuth(); const admin = hasRole('admin');
   const loc = useLocation();
   const [preset, setPreset] = useState(() => { try { return sessionStorage.getItem('aud:preset') || '30d'; } catch { return '30d'; } });
   const [custom, setCustom] = useState(() => { try { return JSON.parse(sessionStorage.getItem('aud:custom') || 'null') || {}; } catch { return {}; } });
@@ -62,7 +64,7 @@ export default function AudienceLayout() {
       <button type="button" className="btn-icon" title={t('Actualiser')} onClick={() => setRefresh((n) => n + 1)}><RefreshCw size={16} /></button>
     </PageHeader>
     <div className="flex gap-1 border-b border-line mb-4 overflow-x-auto -mx-1 px-1">
-      {TABS().map((tab) => <NavLink key={tab.to} to={tab.to} end={tab.end} className={({ isActive }) => `px-3 py-2 text-sm border-b-2 -mb-px whitespace-nowrap inline-flex items-center gap-1.5 ${isActive ? 'border-accent text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}><tab.icon size={14} />{tab.label}</NavLink>)}
+      {TABS().filter((tab) => !TAB_PERM[tab.to] || hasPerm(TAB_PERM[tab.to])).map((tab) => <NavLink key={tab.to} to={tab.to} end={tab.end} className={({ isActive }) => `px-3 py-2 text-sm border-b-2 -mb-px whitespace-nowrap inline-flex items-center gap-1.5 ${isActive ? 'border-accent text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}><tab.icon size={14} />{tab.label}</NavLink>)}
     </div>
     {!isWrapped && !isLive && <div className="text-xs text-slate-500 mb-3">{t('Période')} : <b className="text-slate-300">{new Date(from).toLocaleDateString()} → {new Date(to).toLocaleDateString()}</b> ({period.days} {t('jours')}){owner && owners.length ? <> · {t('Revendeur')} : <b className="text-slate-300">{owners.find((u) => String(u.id) === String(owner))?.username}</b></> : null}</div>}
     <Outlet context={ctx} />

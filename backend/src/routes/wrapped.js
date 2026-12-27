@@ -120,7 +120,7 @@ export async function statsRoutes(app) {
     await audit(req, 'wrapped.reset', 'lines', req.body?.line_id || null, { owner_id: req.body?.owner_id, year: req.body?.year, deleted: r.deleted });
     return r;
   });
-  app.get('/global', { preHandler: auth }, async (req) => globalHighlights(req.query.year));
+  app.get('/global', { preHandler: auth }, async (req, reply) => (app.hasPermission(req, 'stats_global') ? globalHighlights(req.query.year) : reply.code(403).send({ error: 'Permission refusée' })));
   app.get('/audience', { preHandler: auth }, async (req) => {
     const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
     const ownerIds = isAdmin ? (req.query.owner_id ? [Number(req.query.owner_id)] : null) : await app.scopeUserIds(req);

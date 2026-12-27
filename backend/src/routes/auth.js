@@ -9,6 +9,7 @@ import { ipInCidr } from '../plugins/security.js';
 import { audit, sysLog } from '../lib/logger.js';
 import { getSetting } from '../lib/settings.js';
 import { effectivePermissions } from '../lib/permissions.js';
+import { ancestorsOf } from '../plugins/auth.js';
 import { accessCodes, codeAllows } from '../lib/accessCodes.js';
 
 export default async function authRoutes(app) {
@@ -39,6 +40,7 @@ export default async function authRoutes(app) {
     }
     await query('UPDATE users SET last_login_at=now(), last_login_ip=$2 WHERE id=$1', [user.id, req.ip]);
     const tokens = await app.signTokens(user, req.ip);
+    user.ancestors = await ancestorsOf(user.id);
     await audit({ user, ip: req.ip }, 'login', 'user', user.id);
     return { ...tokens, user: publicUser(user), ...setupFlags(user) };
   });
@@ -55,6 +57,7 @@ export default async function authRoutes(app) {
       // en même temps ne se déconnectent plus mutuellement) ; chaque appareil garde ensuite sa propre chaîne de jetons
       if (state !== 'used') await redis.set(`refresh:${payload.jti}`, 'used', 'EX', 60);
       const tokens = await app.signTokens(user, req.ip);
+      user.ancestors = await ancestorsOf(user.id);
       return { ...tokens, user: publicUser(user) };
     } catch {
       return reply.code(401).send({ error: 'Refresh token invalide' });
@@ -69,7 +72,8 @@ export default async function authRoutes(app) {
 
   app.get('/me', { preHandler: app.authenticate }, async (req) => {
     const user = await one('SELECT * FROM users WHERE id=$1', [req.user.id]);
-    return { user: publicUser(user), version: config.version, settings: { panel_name: getSetting('panel_name'), panel_theme: getSetting('panel_theme', 'clair'), panel_language: getSetting('panel_language', 'fr') }, ...setupFlags(user) };
+    if (user) user.ancestors = await ancestorsOf(user.id);
+    return { view_only: !!req.user.ro, user: publicUser(user), version: config.version, settings: { panel_name: getSetting('panel_name'), panel_theme: getSetting('panel_theme', 'clair'), panel_language: getSetting('panel_language', 'fr') }, ...setupFlags(user) };
   });
 
   // Changement de mot de passe : { current, next } (historique) ou { current_password, new_password }. Lève must_change_password.

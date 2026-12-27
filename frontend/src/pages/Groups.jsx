@@ -17,7 +17,7 @@ export default function Groups() {
   const save = async () => { try { const b = { name: edit.name, description: edit.description, permissions: edit.permissions }; if (edit.id) await put(`/users/groups/${edit.id}`, b); else await post('/users/groups', b); setEdit(null); load(); toast.success(t('Groupe enregistré')); } catch (e) { toast.error(e); } };
   const remove = async (g) => { if (await confirm(t('Supprimer le groupe « {0} » ?\n\nSes {1} membre(s) reviennent aux droits par défaut de leur rôle.', g.name, g.members))) { try { await del(`/users/groups/${g.id}`); load(); } catch (e) { toast.error(e); } } };
   // dans un groupe, seules les cases cochées sont accordées : on ne garde que les « true » pour l'éditeur
-  const open = (g) => setEdit(g ? { ...g, permissions: Object.fromEntries(Object.entries(g.permissions || {}).filter(([, v]) => v)) } : { name: '', description: '', permissions: {} });
+  const open = (g) => setEdit(g ? { ...g, permissions: Object.fromEntries(Object.entries(g.permissions || {}).filter(([, v]) => typeof v === 'boolean')) } : { name: '', description: '', permissions: {} });
 
   return <div>
     <PageHeader title={t('Groups & Permissions')} sub={t('Un groupe donne les mêmes droits à plusieurs utilisateurs. Les droits du groupe remplacent ceux du rôle ; un réglage fait sur la fiche d\'un utilisateur reste prioritaire.')}>

@@ -37,7 +37,7 @@ export async function dashboardRoutes(app) {
     if (scope) { const ids = new Set(scope.map(String)); const owners = await many('SELECT id FROM lines WHERE owner_id = ANY($1)', [scope]); const lineIds = new Set(owners.map((o) => String(o.id))); conns = conns.filter((c) => lineIds.has(String(c.line_id))); void ids; }
     const streamNames = conns.length ? Object.fromEntries((await many('SELECT id, name FROM streams WHERE id = ANY($1)', [[...new Set(conns.filter((c) => c.type === 'live').map((c) => Number(c.id)))]])).map((s) => [s.id, s.name])) : {};
     const restreamers = conns.length ? new Set((await many('SELECT id FROM lines WHERE is_restreamer AND id = ANY($1)', [[...new Set(conns.map((c) => Number(c.line_id)).filter(Boolean))]])).map((l) => l.id)) : new Set();
-    const base = { lines, connections_total: connectionsTotal, connections: conns.slice(0, connLimit).map((c) => ({ ...c, stream_name: c.type === 'live' ? streamNames[c.id] : c.type, is_restreamer: restreamers.has(Number(c.line_id)) })), me: await one('SELECT credits FROM users WHERE id=$1', [req.user.id]) };
+    const base = { lines, connections_total: scope ? conns.length : connectionsTotal, connections: conns.slice(0, connLimit).map((c) => ({ ...c, stream_name: c.type === 'live' ? streamNames[c.id] : c.type, is_restreamer: restreamers.has(Number(c.line_id)) })), me: await one('SELECT credits FROM users WHERE id=$1', [req.user.id]) };
     if (!isAdmin) return base;
     const streams = await one(`SELECT count(*)::int AS total, count(*) FILTER (WHERE status='running')::int AS running, count(*) FILTER (WHERE status='error' OR status='no_source')::int AS errors, count(*) FILTER (WHERE enabled)::int AS enabled FROM streams WHERE system_key IS NULL`);
     try { const rm = await sm.runningMap(); const sys = new Set((await many(`SELECT id FROM streams WHERE system_key IS NOT NULL`)).map((r) => r.id)); streams.running = Object.keys(rm).filter((id) => !sys.has(Number(id))).length; } catch {} // présence réelle (tous serveurs), pas la colonne status
@@ -259,7 +259,7 @@ export async function logRoutes(app) {
     const params = []; const where = [];
     if (source) { params.push(source); where.push(`source=$${params.length}`); }
     if (level) { params.push(level); where.push(`level=$${params.length}`); }
-    if (q) { params.push(`%${q}%`); where.push(`message ILIKE $${params.length}`); }
+    if (q && app.hasPermission(req, 'logs_view_detail')) { params.push(`%${q}%`); where.push(`message ILIKE $${params.length}`); }
     return many(`SELECT * FROM system_logs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ${Math.min(Number(limit) || 200, 2000)}`, params);
   });
   app.delete('/', { preHandler: app.requireRole('superadmin') }, async () => { await query('TRUNCATE system_logs'); return { ok: true }; });

@@ -19,6 +19,8 @@ const fps = (v) => { if (!v) return null; if (typeof v.fps === 'number') return 
 
 export default function Streams({ radio = false }) {
   const { hasPerm } = useAuth(); // permissions granulaires : les boutons non autorisés sont masqués (le serveur les refuse de toute façon)
+  // 3.25 — sous-droits : le serveur n'envoie pas ces informations ; ici on retire seulement les colonnes et filtres devenus vides
+  const see = { clients: hasPerm('streams_view_clients'), state: hasPerm('streams_view_state'), sources: hasPerm('streams_view_sources'), servers: hasPerm('streams_view_servers'), tech: hasPerm('streams_view_tech'), bouquets: hasPerm('streams_view_bouquets') };
   const [filters, setFilters] = useState({});
   const table = useTable('/streams', { filters: { ...filters, f_is_radio: radio ? 'true' : 'false' } });
   const [reorder, setReorder] = useState(false);
@@ -33,7 +35,8 @@ export default function Streams({ radio = false }) {
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
 
-  const loadRefs = () => Promise.all([get('/categories?limit=1000&f_type=live'), get('/profiles?limit=100'), get('/servers/live/status'), get('/bouquets/available/list'), get('/epg?limit=100')])
+  // chaque liste est chargée à part : un refus (droit absent) ne vide plus toutes les autres
+  const loadRefs = () => Promise.all([get('/categories?limit=1000&f_type=live').catch(() => ({ rows: [] })), get('/profiles?limit=100').catch(() => ({ rows: [] })), get('/servers/live/status').catch(() => get('/servers?limit=100').then((r) => r.rows || [])).catch(() => []), get('/bouquets/available/list').catch(() => []), get('/epg?limit=100').catch(() => ({ rows: [] }))])
     .then(([c, p, s, b, e]) => setRefs({ categories: c.rows, profiles: p.rows, servers: s, bouquets: b, epgSources: e.rows })).catch(() => {});
   const [runMap, setRunMap] = useState({}); const [runDetails, setRunDetails] = useState({});
   const loadRunMap = () => { get('/streams/running/map').then(setRunMap).catch(() => {}); get('/streams/running/details').then(setRunDetails).catch(() => {}); };
@@ -50,7 +53,8 @@ export default function Streams({ radio = false }) {
   const act = async (id, action) => {
     try {
       const r = await post(`/streams/${id}/${action}`);
-      if (action === 'start') { const arr = (v) => (Array.isArray(v) ? v : []); const on = [...arr(r.started_on), ...arr(r.running)]; toast.success(on.length ? t('Démarré sur {0}', [...new Set(on)].map(srvName).join(', ')) : t('Aucun serveur cible — vérifiez l\'onglet Serveurs et les Logs')); }
+      if (!see.servers && (action === 'start' || action === 'restart')) toast.success(action === 'start' ? t('Démarrage demandé') : t('Redémarrage demandé'));
+      else if (action === 'start') { const arr = (v) => (Array.isArray(v) ? v : []); const on = [...arr(r.started_on), ...arr(r.running)]; toast.success(on.length ? t('Démarré sur {0}', [...new Set(on)].map(srvName).join(', ')) : t('Aucun serveur cible — vérifiez l\'onglet Serveurs et les Logs')); }
       else if (action === 'restart') { const arr = (v) => (Array.isArray(v) ? v : []); const on = [...arr(r.started), ...arr(r.running)]; toast.success(on.length ? t('Redémarrage sur {0}', [...new Set(on)].map(srvName).join(', ')) : t('Aucun serveur n\'exécutait ce flux — démarrage demandé')); }
       else toast.success(`${action} OK`);
       setTimeout(() => { table.reload(); loadRunMap(); }, 2500);
@@ -76,10 +80,10 @@ export default function Streams({ radio = false }) {
       <div className="w-24 h-14 rounded-lg bg-black/40 border border-line/60 flex items-center justify-center shrink-0 overflow-hidden p-1">{r.logo ? <img src={r.logo} alt="" loading="lazy" className="max-w-full max-h-full object-contain" onError={(e) => (e.target.style.display = 'none')} /> : <Film size={20} className="text-slate-600" />}</div>
       <div className="min-w-0">
         <div className="font-semibold text-[15px] truncate leading-tight flex items-center gap-1.5"><span className="truncate">{r.name}</span>{r.epg_channel_id && <NowPlaying id={r.id} />}</div>
-        <div className="text-xs text-slate-500 truncate mt-0.5">{r.category_names?.length ? r.category_names.join(' · ') : t('Sans catégorie')}</div>
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1 text-[10px] text-slate-500 whitespace-nowrap"><span className={`px-1.5 py-px rounded ${r.on_demand ? 'bg-sky-500/15 text-sky-300' : 'bg-violet-500/15 text-violet-300'}`}>{Object.keys(r.server_modes || {}).length ? t('par serveur') : r.on_demand ? 'on-demand' : 'permanent'}</span>{Number(r.tv_archive_hours) > 0 && <span className="px-1.5 py-px rounded bg-amber-500/15 text-amber-300 inline-flex items-center gap-0.5" title={t('Timeshift / catch-up activé : {0} h conservées', r.tv_archive_hours)}><History size={10} />{t('timeshift')} {Number(r.tv_archive_hours) >= 24 ? `${Math.round(Number(r.tv_archive_hours) / 24)} j` : `${r.tv_archive_hours} h`}</span>}<ServersCell r={r} servers={refs.servers} running={runMap[String(r.id)] || []} details={runDetails[String(r.id)]} />{r.sources?.length > 1 && <span>src {(r.current_source_idx || 0) + 1}/{r.sources.length}</span>}{r.bouquet_ids?.length ? <span>{r.bouquet_ids.length} bouquet(s)</span> : null}</div>
+        {see.bouquets && <div className="text-xs text-slate-500 truncate mt-0.5">{r.category_names?.length ? r.category_names.join(' · ') : t('Sans catégorie')}</div>}
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1 text-[10px] text-slate-500 whitespace-nowrap"><span className={`px-1.5 py-px rounded ${r.on_demand ? 'bg-sky-500/15 text-sky-300' : 'bg-violet-500/15 text-violet-300'}`}>{Object.keys(r.server_modes || {}).length ? t('par serveur') : r.on_demand ? 'on-demand' : 'permanent'}</span>{Number(r.tv_archive_hours) > 0 && <span className="px-1.5 py-px rounded bg-amber-500/15 text-amber-300 inline-flex items-center gap-0.5" title={t('Timeshift / catch-up activé : {0} h conservées', r.tv_archive_hours)}><History size={10} />{t('timeshift')} {Number(r.tv_archive_hours) >= 24 ? `${Math.round(Number(r.tv_archive_hours) / 24)} j` : `${r.tv_archive_hours} h`}</span>}{see.servers && <ServersCell r={r} servers={refs.servers} running={runMap[String(r.id)] || []} details={runDetails[String(r.id)]} />}{r.sources?.length > 1 && <span>src {(r.current_source_idx || 0) + 1}/{r.sources.length}</span>}{r.bouquet_ids?.length ? <span>{r.bouquet_ids.length} bouquet(s)</span> : null}</div>
       </div></div> },
-    { key: 'status', label: t('État'), render: (r) => <UptimeBadge r={{ ...r, status: eff(r) }} details={runDetails[String(r.id)]} servers={refs.servers} /> },
+    { key: 'status', label: t('État'), render: (r) => <UptimeBadge r={{ ...r, status: eff(r) }} details={see.servers ? runDetails[String(r.id)] : undefined} servers={refs.servers} /> },
     { key: 'info', label: t('Qualité'), render: (r) => <QualityCell r={r} /> },
     { key: 'clients', label: t('Clients'), sortable: true, className: 'text-center', render: (r) => <ClientsPill r={r} onClick={() => setClientsOf(r)} /> },
     { key: 'restarts_24h', label: t('Restarts'), className: 'text-center', render: (r) => <button type="button" onClick={(e) => { e.stopPropagation(); setRestartsOf(r); }} className={`badge font-mono ${r.restarts_24h > 5 ? 'bg-red-500/20 text-red-300 hover:bg-red-500/30' : r.restarts_24h > 0 ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30' : 'bg-bg-4 text-slate-500 hover:bg-bg-3'}`} title={t('{0} sur 24 h · {1} depuis le démarrage du service — cliquer pour l\'historique', r.restarts_24h ?? 0, r.restart_count)}>{r.restarts_24h ?? 0}</button> },
@@ -89,49 +93,49 @@ export default function Streams({ radio = false }) {
     <div>
       <PageHeader title={radio ? t('Radios') : t('Streams Live')} sub={radio ? t('Stations radio (flux audio) — diffusées aux applications dans les chaînes live') : t('Chaînes en direct, transcodage et supervision FFmpeg')}>
         {hasPerm('streams_bulk') && <button className="btn-secondary" title={t('Efface les erreurs mémorisées de tous les streams (last_error, compteur de redémarrages)')} onClick={async () => { if (await confirm(t('Effacer les erreurs de tous les streams ?'))) { await post('/streams/clear-errors', {}); toast.success(t('Erreurs effacées')); table.reload(); } }}><Eraser size={16} />{t('Effacer les erreurs')}</button>}
-        <button className="btn-secondary" title={hideClients ? t('Afficher le nombre de clients par stream') : t('Masquer le nombre de clients par stream')} onClick={toggleHideClients}>{hideClients ? <Eye size={16} /> : <EyeOff size={16} />}{hideClients ? t('Clients masqués') : t('Masquer les clients')}</button>
+        {see.clients && <button className="btn-secondary" title={hideClients ? t('Afficher le nombre de clients par stream') : t('Masquer le nombre de clients par stream')} onClick={toggleHideClients}>{hideClients ? <Eye size={16} /> : <EyeOff size={16} />}{hideClients ? t('Clients masqués') : t('Masquer les clients')}</button>}
         {hasPerm('streams_bulk') && <button className="btn-secondary" onClick={() => setReorder(true)}><ListOrdered size={16} />{t('Ordre d\'affichage')}</button>}
         {hasPerm('streams_import') && <button className="btn-secondary" onClick={() => setImportOpen(true)}><Upload size={16} />{t('Import M3U')}</button>}
         {hasPerm('streams_create') && <button className="btn-primary" onClick={() => setEdit({ ...EMPTY, is_radio: radio })}><Plus size={16} />{radio ? t('Nouvelle radio') : t('Nouveau stream')}</button>}
       </PageHeader>
-      <DataTable table={table} columns={hideClients ? columns.filter((c) => c.key !== 'clients') : columns} viewKey={radio ? 'radios' : 'streams'}
+      <DataTable table={table} columns={columns.filter((c) => !(c.key === 'clients' && (hideClients || !see.clients)) && !(c.key === 'info' && !see.tech) && !(c.key === 'restarts_24h' && !see.state))} viewKey={radio ? 'radios' : 'streams'}
         cardRender={(r, { selected, toggle, actions }) => <div className="flex flex-col gap-2 min-w-0 overflow-hidden [&_.whitespace-nowrap]:whitespace-normal">
           <div className="flex items-start gap-3">
             {toggle && <input type="checkbox" className="accent-indigo-500 mt-1" checked={selected} onClick={(e) => e.stopPropagation()} onChange={toggle} />}
             <div className="w-16 h-10 rounded-lg bg-black/40 border border-line/60 flex items-center justify-center shrink-0 overflow-hidden p-1">{r.logo ? <img src={r.logo} alt="" loading="lazy" className="max-w-full max-h-full object-contain" /> : <Tv size={16} className="text-slate-600" />}</div>
             <div className="min-w-0 flex-1">
               <div className="font-semibold text-[15px] leading-tight flex items-center gap-1.5"><span className="truncate">{r.name}</span><span className="text-slate-600 font-mono text-[10px] shrink-0">#{r.id}</span></div>
-              <div className="text-xs text-slate-500 truncate mt-0.5">{r.category_names?.length ? r.category_names.join(' · ') : t('Sans catégorie')}</div>
+              {see.bouquets && <div className="text-xs text-slate-500 truncate mt-0.5">{r.category_names?.length ? r.category_names.join(' · ') : t('Sans catégorie')}</div>}
             </div>
           </div>
           <div className="flex flex-wrap items-start gap-x-3 gap-y-1.5 text-xs min-w-0">
-            <div className="min-w-0 max-w-full"><UptimeBadge r={{ ...r, status: eff(r) }} details={runDetails[String(r.id)]} servers={refs.servers} /></div>
-            <div className="min-w-0 max-w-full break-words"><QualityCell r={r} /></div>
+            <div className="min-w-0 max-w-full"><UptimeBadge r={{ ...r, status: eff(r) }} details={see.servers ? runDetails[String(r.id)] : undefined} servers={refs.servers} /></div>
+            {see.tech && <div className="min-w-0 max-w-full break-words"><QualityCell r={r} /></div>}
             {r.sources?.length > 1 && <span className={`badge ${Number(r.current_source_idx) > 0 ? 'bg-amber-500/20 text-amber-300' : 'bg-bg-3 text-slate-300'}`} title={t('Source en cours d\'utilisation')}>{t('Source {0}/{1}', (Number(r.current_source_idx) || 0) + 1, r.sources.length)}</span>}
           </div>
           <div className="flex items-center justify-between gap-2 pt-1 border-t border-line/50">
             <div className="flex items-center gap-2 text-xs">
-              {!hideClients && <ClientsPill r={r} onClick={() => setClientsOf(r)} />}
-              <button type="button" onClick={(e) => { e.stopPropagation(); setRestartsOf(r); }} className={`badge font-mono ${r.restarts_24h > 5 ? 'bg-red-500/20 text-red-300' : 'bg-bg-3 text-slate-400'}`} title={t('Redémarrages 24 h')}>↻ {r.restarts_24h ?? 0}</button>
+              {!hideClients && see.clients && <ClientsPill r={r} onClick={() => setClientsOf(r)} />}
+              {see.state && <button type="button" onClick={(e) => { e.stopPropagation(); setRestartsOf(r); }} className={`badge font-mono ${r.restarts_24h > 5 ? 'bg-red-500/20 text-red-300' : 'bg-bg-3 text-slate-400'}`} title={t('Redémarrages 24 h')}>↻ {r.restarts_24h ?? 0}</button>}
             </div>
             <div className="flex flex-wrap justify-end gap-0.5 min-w-0" onClick={(e) => e.stopPropagation()}>{actions}</div>
           </div>
         </div>}
         toolbar={<>
           <Select className="!w-40" value={filters.f_status || ''} onChange={(e) => setFilters({ ...filters, f_status: e.target.value })} placeholder={t('Tous les états')} options={[{ value: 'running', label: t('En ligne') }, { value: 'stopped', label: t('Arrêtés') }, { value: 'error', label: t('En erreur') }, { value: 'starting', label: t('Démarrage') }]} />
-          <Select className="!w-44" value={filters.f_category_id || ''} onChange={(e) => setFilters({ ...filters, f_category_id: e.target.value })} placeholder={t('Toutes catégories')} options={refs.categories.map((c) => ({ value: c.id, label: c.name }))} />
-          <Select className="!w-44" value={filters.f_bouquet || ''} onChange={(e) => setFilters({ ...filters, f_bouquet: e.target.value })} placeholder={t('Tous bouquets')} options={[{ value: 'none', label: t('— Dans aucun bouquet —') }, ...refs.bouquets.map((b) => ({ value: b.id, label: b.name }))]} />
-          <Select className="!w-44" value={filters.f_server || ''} onChange={(e) => setFilters({ ...filters, f_server: e.target.value })} placeholder={t('Tous serveurs')} options={[{ value: 'any', label: t('Sans serveur imposé') }, ...refs.servers.map((s) => ({ value: s.id, label: `${s.name} (${s.type})` }))]} />
-          <Select className="!w-36" value={filters.f_mode || ''} onChange={(e) => setFilters({ ...filters, f_mode: e.target.value })} placeholder={t('Direct + relais')} options={[{ value: 'direct', label: t('Source directe') }, { value: 'relay', label: t('Relais') }]} />
+          {see.bouquets && <Select className="!w-44" value={filters.f_category_id || ''} onChange={(e) => setFilters({ ...filters, f_category_id: e.target.value })} placeholder={t('Toutes catégories')} options={refs.categories.map((c) => ({ value: c.id, label: c.name }))} />}
+          {see.bouquets && <Select className="!w-44" value={filters.f_bouquet || ''} onChange={(e) => setFilters({ ...filters, f_bouquet: e.target.value })} placeholder={t('Tous bouquets')} options={[{ value: 'none', label: t('— Dans aucun bouquet —') }, ...refs.bouquets.map((b) => ({ value: b.id, label: b.name }))]} />}
+          {see.servers && <Select className="!w-44" value={filters.f_server || ''} onChange={(e) => setFilters({ ...filters, f_server: e.target.value })} placeholder={t('Tous serveurs')} options={[{ value: 'any', label: t('Sans serveur imposé') }, ...refs.servers.map((s) => ({ value: s.id, label: `${s.name} (${s.type})` }))]} />}
+          {see.servers && <Select className="!w-36" value={filters.f_mode || ''} onChange={(e) => setFilters({ ...filters, f_mode: e.target.value })} placeholder={t('Direct + relais')} options={[{ value: 'direct', label: t('Source directe') }, { value: 'relay', label: t('Relais') }]} />}
         </>}
         bulk={[{ perm: 'streams_start_stop', label: t('Démarrer'), onClick: (ids) => bulk(ids, 'start') }, { perm: 'streams_start_stop', label: t('Arrêter'), onClick: (ids) => bulk(ids, 'stop') }, { perm: 'streams_restart', label: t('Redémarrer'), onClick: (ids) => bulk(ids, 'restart') }, { perm: 'streams_bulk', label: t('✎ Modifier…'), onClick: () => setBulkOpen(true) }, { perm: 'streams_bulk', label: t('⇄ Serveurs…'), onClick: () => setSrvOpen(true) }, { perm: 'streams_bulk', label: t('Effacer erreurs'), onClick: async (ids) => { await post('/streams/clear-errors', { ids }); toast.success(t('Erreurs effacées')); table.setSelected(new Set()); table.reload(); } }, { perm: 'streams_tools', label: t('Scanner sources'), onClick: async (ids) => { await post('/streams/bulk-scan', { ids }); toast.info(t('Scan de {0} stream(s) lancé en arrière-plan', ids.length)); } }, { perm: 'streams_bulk', label: t('Activer'), onClick: (ids) => bulk(ids, 'enable') }, { perm: 'streams_bulk', label: t('Désactiver'), onClick: (ids) => bulk(ids, 'disable') }, { perm: 'streams_delete', label: t('Supprimer'), danger: true, onClick: (ids) => bulk(ids, 'delete') }].filter((b) => hasPerm(b.perm))}
         actions={(r) => <>
           {hasPerm('streams_tools') && <button className="btn-icon" title={t('Aperçu')} onClick={() => setPreview(r)}><Eye size={16} /></button>}
-          {hasPerm('streams_archive') && Number(r.tv_archive_hours) > 0 && <button className="btn-icon text-amber-300" title={t('Enregistrements catch-up')} onClick={() => setArchiveOf(r)}><History size={16} /></button>}
+          {hasPerm('streams_archive') && hasPerm('streams_view_archive') && Number(r.tv_archive_hours) > 0 && <button className="btn-icon text-amber-300" title={t('Enregistrements catch-up')} onClick={() => setArchiveOf(r)}><History size={16} /></button>}
           {hasPerm('streams_start_stop') && (eff(r) === 'running' || eff(r) === 'starting' ? <button className="btn-icon text-red-400" title={t('Arrêter')} onClick={() => act(r.id, 'stop')}><Square size={16} /></button> : <button className="btn-icon text-emerald-400" title={t('Démarrer')} onClick={() => act(r.id, 'start')}><Play size={16} /></button>)}
           {hasPerm('streams_restart') && <button className="btn-icon" title={t('Redémarrer')} onClick={() => act(r.id, 'restart')}><RotateCw size={16} /></button>}
           {hasPerm('streams_edit') && (r.last_error || r.status === 'error' || r.status === 'no_source' || r.restarts_24h > 0) && <button className="btn-icon text-amber-400" title={t('Effacer l\'erreur et les compteurs de ce stream')} onClick={async () => { await post(`/streams/${r.id}/clear-errors`); toast.success(t('Erreur effacée')); table.reload(); }}><Eraser size={16} /></button>}
-          {hasPerm('streams_logs') && <button className="btn-icon" title={t('Log FFmpeg')} onClick={() => setLogOf(r)}><ScrollText size={16} /></button>}
+          {hasPerm('streams_logs') && see.sources && <button className="btn-icon" title={t('Log FFmpeg')} onClick={() => setLogOf(r)}><ScrollText size={16} /></button>}
           {hasPerm('streams_edit', 'streams_sources') && <button className="btn-icon" title={hasPerm('streams_edit') ? t('Modifier') : t('Modifier les sources')} onClick={() => openEdit(r)}><Pencil size={16} /></button>}
           {hasPerm('streams_delete') && <button className="btn-icon text-red-400" title={t('Supprimer')} onClick={() => remove(r)}><Trash2 size={16} /></button>}
         </>} />
@@ -266,7 +270,8 @@ const UptimeBadge = memo(function UptimeBadge({ r, details, servers }) {
     if (servers?.length) details = (details || []).filter((d) => servers.some((x) => x.id === d.server_id)); // un serveur supprimé n'apparaît jamais
     const det = (details || []).filter((d) => d.started_at);
     const oldest = det.length ? Math.min(...det.map((d) => d.started_at)) : (r.started_at ? new Date(r.started_at).getTime() : 0);
-    const up = oldest ? (Date.now() - oldest) / 1000 : 0;
+    if (!oldest) return <StatusBadge status="running" />;
+    const up = (Date.now() - oldest) / 1000;
     const extra = (details || []).length - 1;
     const name = (id) => servers?.find((x) => x.id === Number(id))?.name || `#${id}`;
     const toggle = (e) => { e.stopPropagation(); if (open) return setOpen(null); const b = e.currentTarget.getBoundingClientRect(); setOpen({ x: Math.min(b.left, window.innerWidth - 400), y: b.bottom + 6 }); };
@@ -463,6 +468,7 @@ function StreamForm({ data, refs, onRefsChanged, onClose, onSaved }) {
       footer={<>{f.id && <Toggle checked={f.restart_on_edit !== false} onChange={(v) => setF({ ...f, restart_on_edit: v })} label={t('Redémarrer après modification')} />}<span className="flex-1" /><button className="btn-secondary" onClick={onClose}>{t('Annuler')}</button><button className="btn-primary" disabled={busy} onClick={save}>{t('Enregistrer')}</button></>}>
       <Tabs value={tab} onChange={setTab} tabs={[{ value: 'general', label: t('Détails') }, { value: 'sources', label: t('Sources') }, { value: 'transcode', label: t('Transcodage') }, { value: 'epg', label: t('EPG & catch-up') }, { value: 'servers', label: t('Serveurs') }, { value: 'advanced', label: t('Avancé') }].filter((x) => !sourcesOnly || x.value === 'sources')} />
       {sourcesOnly && <p className="text-xs text-amber-400 mb-2">{t('Votre compte peut modifier les sources de ce flux, mais pas ses autres paramètres.')}</p>}
+      {!!f?.id && !['streams_view_sources', 'streams_view_servers', 'streams_view_tech', 'streams_view_archive', 'streams_view_bouquets'].every((k) => hasPerm(k)) && <p className="text-xs text-amber-400 mb-2">{t('Certaines informations de ce flux vous sont masquées : leurs champs apparaissent vides et ne seront pas modifiés à l\'enregistrement.')}</p>}
       {tab === 'general' && f.id && <div className="mb-3 rounded-lg border border-line bg-bg-3/60 p-3 text-xs">
         <div className="flex flex-wrap items-center gap-2"><span className="text-slate-300 font-medium">{t('Une line ne voit pas cette chaîne ?')}</span><Input className="!w-48 !py-1" placeholder={t('username de la line')} value={visUser} onChange={(e) => setVisUser(e.target.value)} /><button type="button" className="btn-secondary !py-1" onClick={checkVis}>{t('Vérifier')}</button></div>
         {vis?.loading && <div className="mt-2 text-slate-500">{t('Vérification…')}</div>}
@@ -787,7 +793,7 @@ function ArchiveModal({ stream, onClose }) {
       {d && <div className="space-y-3 text-sm">
         <div className="flex flex-wrap gap-2 text-xs">
           <Badge color="amber">{t('{0} h conservées', d.stream.hours)}</Badge><Badge>{t('compression : {0}', Q[d.stream.quality] || d.stream.quality)}</Badge><Badge>{t('total {0}', fmtBytes(d.total_size))}</Badge>
-          {d.servers.map((s) => <Badge key={s.id} color={s.error ? 'red' : s.archiver?.running ? 'green' : 'gray'} title={s.error || ''}>{s.name} · {s.error ? t('injoignable') : `${s.segments} seg · ${fmtBytes(s.size)}`}{s.archiver?.running ? ` · ${t('enregistre')}` : s.archiver?.suspended ? ` · ${t('suspendu (disque)')}` : ''}</Badge>)}
+          {(d.servers || []).map((s) => <Badge key={s.id} color={s.error ? 'red' : s.archiver?.running ? 'green' : 'gray'} title={s.error || ''}>{s.name} · {s.error ? t('injoignable') : `${s.segments} seg · ${fmtBytes(s.size)}`}{s.archiver?.running ? ` · ${t('enregistre')}` : s.archiver?.suspended ? ` · ${t('suspendu (disque)')}` : ''}</Badge>)}
           <button className="btn-icon ml-auto" title={t('Actualiser')} onClick={load}><RotateCw size={14} /></button>
         </div>
         <Tabs value={tab} onChange={setTab} tabs={[{ value: 'programmes', label: t('Programmes ({0})', d.programmes.length) }, { value: 'ranges', label: t('Plages continues ({0})', d.ranges.length) }]} />

@@ -10,7 +10,7 @@ import { useRealtime } from '../lib/ws.js';
 import { StatCard, Badge, StatusBadge, Spinner, useToast } from '../components/ui.jsx';
 
 export default function Dashboard() {
-  const { hasRole, user } = useAuth();
+  const { hasRole, hasPerm, user } = useAuth();
   const [d, setD] = useState(null);
   const [logs, setLogs] = useState([]);
   const toast = useToast();
@@ -129,7 +129,7 @@ export default function Dashboard() {
       )}
 
       <div className="grid lg:grid-cols-2 gap-4">
-        <div className="card">
+        {hasPerm('conn_view') && <div className="card">
           <div className="px-4 py-3 border-b border-line flex items-center justify-between"><h3 className="font-medium">{t('Connexions en cours')}</h3><Link to={admin ? '/connections' : '/lines'} className="text-xs text-accent hover:underline">{t('Tout voir')}</Link></div>
           <div className="overflow-x-auto max-h-[36rem] overflow-y-auto">
             <table className="w-full text-sm">
@@ -140,7 +140,7 @@ export default function Dashboard() {
             </table>
             {!d.connections.length && <div className="text-center text-slate-500 text-sm py-8">{t('Aucune connexion active')}</div>}
           </div>
-        </div>
+        </div>}
         {admin && (
           <div className="card">
             <div className="px-4 py-3 border-b border-line flex items-center justify-between"><h3 className="font-medium">{t('Derniers logs')}</h3><Link to="/logs" className="text-xs text-accent hover:underline">{t('Tout voir')}</Link></div>

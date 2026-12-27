@@ -12,7 +12,11 @@ import { cacheDelPattern } from './redis.js';
  * })
  */
 export function registerCrud(app, opts) {
-  const { table, fields, search = ['name'], role = 'admin', orderBy = 'id DESC', onChange, listSelect = '*', listJoin = '', extraWhere = '', invalidate = [], customFilters = {}, sortCols = {}, listMap = null } = opts;
+  const { table, fields, search = ['name'], role = 'admin', orderBy = 'id DESC', onChange, listSelect = '*', listJoin = '', extraWhere = '', invalidate = [], customFilters = {}, sortCols = {}, listMap = null, hidden = null, filterCols = {} } = opts;
+  // 3.25 — hidden(req) : test « colonne masquée à ce compte » (lib/visibility.js). Une colonne masquée, ou qui porte un secret, ne peut
+  // servir ni à la recherche, ni au filtre, ni au tri (sinon on devine sa valeur), et n'est pas écrite par une modification.
+  const SECRET_COL = /password|token|secret|ssh_|_key$/;
+  const hiddenFor = (req) => { const h = hidden ? hidden(req) : null; return (col) => SECRET_COL.test(col) || (h ? h(col) : false); };
   const guard = app.requireRole(role);
   const G = { read: guard, create: guard, update: guard, delete: guard, bulk: guard, ...(opts.guards || {}) };
   const bump = async (req, action, id, details) => {
@@ -22,19 +26,23 @@ export function registerCrud(app, opts) {
   };
 
   app.get('/', { preHandler: G.read }, async (req) => {
-    const { q = '', page = 1, limit = 50, sort, dir } = req.query;
+    const { q = '', page = 1, limit = 50, dir } = req.query;
+    const hid = hiddenFor(req);
+    const sort = req.query.sort && hid(String(req.query.sort)) ? undefined : req.query.sort;
+    const cols = search.filter((c) => !hid(c));
     const params = [];
     const where = [];
     if (extraWhere) where.push(extraWhere);
     // recherche : chaque mot doit se trouver dans au moins une colonne (« sport hd » trouve « HD Sport 1 ») ; un nombre trouve aussi l'identifiant
     for (const term of String(q).trim().split(/\s+/).filter(Boolean).slice(0, 6)) {
-      params.push(`%${term.replace(/[\\%_]/g, '\\$&')}%`); const like = search.map((c) => `${c}::text ILIKE $${params.length}`);
+      params.push(`%${term.replace(/[\\%_]/g, '\\$&')}%`); const like = cols.map((c) => `${c}::text ILIKE $${params.length}`);
       if (/^\d{1,9}$/.test(term)) { params.push(Number(term)); like.push(`${table}.id = $${params.length}`); }
-      where.push('(' + like.join(' OR ') + ')');
+      where.push(like.length ? '(' + like.join(' OR ') + ')' : 'false');
     }
     for (const [k, v] of Object.entries(req.query)) {
       if (!k.startsWith('f_') || v === '') continue;
       const name = k.slice(2);
+      if (hid(filterCols[name] || name)) continue;
       // filtres personnalisés : customFilters[name] = (valeur, params) => clause SQL (les paramètres sont ajoutés à params)
       if (customFilters[name]) { const clause = customFilters[name](v, params); if (clause) where.push(clause); continue; }
       if (!/^[a-z_]+$/.test(name)) continue;
@@ -65,7 +73,11 @@ export function registerCrud(app, opts) {
   });
 
   app.put('/:id', { preHandler: G.update }, async (req, reply) => {
-    const data = opts.beforeUpdate ? await opts.beforeUpdate(req.body, req) : req.body;
+    // un champ masqué n'est jamais écrit : le formulaire ne l'a pas reçu, il le renverrait vide
+    const hid = hidden ? hidden(req) : null;
+    const seen = (o) => (hid && o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).filter(([k]) => !hid(k))) : o);
+    if (hid) req.body = seen(req.body); // les traitements d'après (bouquets, relais) lisent req.body
+    const data = seen(opts.beforeUpdate ? await opts.beforeUpdate(req.body, req) : req.body);
     const upd = buildUpdate(table, data, fields, req.params.id);
     if (!upd) return reply.code(400).send({ error: 'Aucun champ' });
     const row = await one(upd.text, upd.params);

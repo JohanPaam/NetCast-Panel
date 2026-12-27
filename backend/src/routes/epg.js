@@ -1,11 +1,12 @@
 // /api/epg : sources XMLTV, import, mapping, recherche de chaînes EPG
 import { registerCrud } from '../lib/crud.js';
+import { hiddenTest } from '../lib/visibility.js';
 import { many, one, query } from '../db/pool.js';
 import { importEpgSource, autoMapEpg } from '../services/epgService.js';
 import { cacheDelPattern } from '../lib/redis.js';
 
 export default async function epgRoutes(app) {
-  registerCrud(app, { guards: { read: app.requirePermission('epg_manage', 'streams_view'), create: app.requirePermission('epg_manage'), update: app.requirePermission('epg_manage'), delete: app.requirePermission('epg_manage'), bulk: app.requirePermission('epg_manage') }, table: 'epg_sources', fields: ['name', 'url', 'enabled', 'refresh_hours'], orderBy: 'id' });
+  registerCrud(app, { guards: { read: app.requirePermission('epg_manage', 'streams_view'), create: app.requirePermission('epg_manage'), update: app.requirePermission('epg_manage'), delete: app.requirePermission('epg_manage'), bulk: app.requirePermission('epg_manage') }, table: 'epg_sources', hidden: (req) => hiddenTest('epg', req.user), fields: ['name', 'url', 'enabled', 'refresh_hours'], orderBy: 'id' });
   const admin = app.requirePermission('epg_manage');
 
   app.post('/:id/import', { preHandler: admin }, async (req) => {

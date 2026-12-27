@@ -78,3 +78,6 @@ jobs:
       - name: Historique des connexions et comptes — mêmes résultats qu'avant, curseur, droits par compte
         working-directory: backend
         run: node test/relais/activity.mjs
+      - name: Sous-droits des revendeurs — masquage par vraies requêtes, héritage, aperçu en lecture seule
+        working-directory: backend
+        run: node test/relais/visibility.mjs

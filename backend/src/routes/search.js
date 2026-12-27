@@ -32,7 +32,7 @@ export default async function searchRoutes(app) {
     const scope = await app.scopeUserIds(req); // revendeur : ses lines et celles de ses sous-revendeurs uniquement
     const SQL = {
       lines: () => many(`SELECT l.id, l.username AS name, l.line_type, COALESCE(NULLIF(l.email, ''), l.mac_address, '') AS sub, (l.enabled AND l.admin_enabled AND (l.exp_date IS NULL OR l.exp_date > now())) AS active
-                         FROM lines l WHERE (${any('l.username', 'l.email', 'l.mac_address', 'l.notes', 'l.reseller_notes')} OR l.id = $2)${scope ? ' AND l.owner_id = ANY($5)' : ''}
+                         FROM lines l WHERE (${any('l.username', 'l.email', 'l.mac_address', ...(scope ? [] : ['l.notes']), 'l.reseller_notes')} OR l.id = $2)${scope ? ' AND l.owner_id = ANY($5)' : ''}
                          ORDER BY ${rank('l.username', 'l.id')} LIMIT ${N}`, scope ? [...P, scope] : P),
       streams: () => many(`SELECT id, name, is_radio, status AS sub FROM streams WHERE system_key IS NULL AND (${any('name')} OR id = $2) ORDER BY ${rank('name')} LIMIT ${N}`, P),
       movies: () => many(`SELECT id, name, year::text AS sub FROM movies WHERE ${any('name')} OR id = $2 OR tmdb_id = $2 ORDER BY ${rank('name')} LIMIT ${N}`, P),
