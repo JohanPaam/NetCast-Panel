@@ -1,5 +1,8 @@
 // /api/dashboard, /api/security, /api/settings, /api/logs
+import fs from 'node:fs';
+import path from 'node:path';
 import { registerCrud } from '../lib/crud.js';
+import { asnOrder, ASN_SOURCES } from '../lib/geoip.js';
 import { one, many, query, tx } from '../db/pool.js';
 
 const ACTIVITY_MAX = 10000; // historique des connexions : compte et pagination bornés
@@ -74,8 +77,52 @@ export async function securityRoutes(app) {
     const servers = await many('SELECT id, name, type FROM servers WHERE enabled = true ORDER BY type DESC, id');
     const raw = servers.length ? await redis.mget(servers.map((s) => `server:${s.id}:geo`)) : [];
     const list = servers.map((s, i) => { let g = null; try { g = raw[i] ? JSON.parse(raw[i]) : null; } catch {} if (s.id === config.serverId) g = { ...st, at: Date.now(), version: config.version }; return { id: s.id, name: s.name, type: s.type, status: g, problems: geoProblems(g) }; });
+    // 3.23.0 — même base ip2asn partout : un serveur dont la base diffère de celle du main est signalé
+    for (const s of list) { if (s.status && s.id !== config.serverId && (s.status.ip2asn?.sha256 || null) !== (st.ip2asn?.sha256 || null)) s.problems.push(st.ip2asn ? 'base ip2asn différente de celle du main (reprise automatique en 1 à 5 minutes après la mise à jour du serveur)' : 'base ip2asn présente ici mais pas sur le main'); }
     return { ...st, asn: !!st.asn, country: !!st.country, sources: st, problems: geoProblems(st), servers: list, test: ip ? { ip, ...lookupIp(ip) } : null };
   });
+  // ---------- 3.23.0 — base ASN « ip2asn » : état, source, téléchargement, envoi, fichier déposé, retour arrière ----------
+  const ip2 = () => import('../services/ip2asnBase.js');
+  const ip2done = async (req, action, r, extra = {}) => { await audit(req, `ip2asn.${action}`, 'security', null, { ok: r.ok, reason: r.reason, sha256: r.meta?.sha256, ...extra }); return r; };
+  app.get('/ip2asn', { preHandler: admin }, async () => {
+    const m = await ip2(); const st = await m.ip2asnState();
+    return { ...st, files: m.listGeoFiles(), order: asnOrder(), sources: ASN_SOURCES };
+  });
+  app.post('/ip2asn/settings', { preHandler: admin }, async (req) => {
+    const b = req.body || {};
+    if (b.mode !== undefined) await setSetting('ip2asn_mode', b.mode === 'manual' ? 'manual' : 'auto');
+    if (Array.isArray(b.order)) { const o = b.order.filter((x) => ASN_SOURCES.includes(x)); await setSetting('asn_source_order', [...new Set([...o, ...ASN_SOURCES])].join(',')); (await ip2()).applyAsnOrder(); }
+    await audit(req, 'ip2asn.settings', 'security', null, { mode: b.mode, order: b.order });
+    return { ok: true, mode: getSetting('ip2asn_mode', 'auto'), order: asnOrder() };
+  });
+  app.post('/ip2asn/download', { preHandler: admin, config: { rateLimit: { max: 6, timeWindow: '1 hour' } } }, async (req) => ip2done(req, 'download', await (await ip2()).downloadIp2asn('téléchargement demandé')));
+  app.post('/ip2asn/rollback', { preHandler: admin }, async (req) => ip2done(req, 'rollback', await (await ip2()).rollbackIp2asn()));
+  /** Fichier déjà présent dans le dossier geoip (déposé par SFTP) : seul un nom de fichier de ce dossier est accepté, jamais un chemin */
+  app.post('/ip2asn/use', { preHandler: admin }, async (req, reply) => {
+    const m = await ip2(); const names = [].concat(req.body?.names || req.body?.name || []).slice(0, 2).map(String);
+    const files = names.map((n) => m.geoFile(n));
+    if (!files.length || files.some((f) => !f)) return reply.code(400).send({ error: 'Fichier introuvable dans le dossier geoip (.tsv ou .tsv.gz attendu)' });
+    return ip2done(req, 'use', await m.installIp2asn(files, `fichier choisi (${names.join(', ')})`), { names });
+  });
+  /** Navigateur de fichiers du panel, enfermé dans le dossier geoip : même forme de réponse que /vod-folders/browse */
+  app.get('/ip2asn/files', { preHandler: admin }, async () => { const m = await ip2(); return { path: m.geoDir(), parent: null, entries: m.listGeoFiles() }; });
+  /** Envoi depuis le navigateur (multipart, champ file) : écrit dans un fichier temporaire, contrôlé, puis mis en service ou refusé */
+  app.post('/ip2asn/upload', { preHandler: admin }, async (req, reply) => {
+    const m = await ip2(); const { IP2ASN_LIMITS } = await import('../lib/ip2asn.js');
+    const part = await req.file({ limits: { fileSize: IP2ASN_LIMITS.fileBytes, files: 1 } });
+    if (!part) return reply.code(400).send({ error: 'Fichier requis' });
+    const orig = path.basename(part.filename || 'fichier').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+    if (!/\.tsv(\.gz)?$/.test(orig)) { part.file.resume(); return reply.code(400).send({ error: 'Fichier .tsv ou .tsv.gz attendu' }); }
+    const dir = path.join(m.geoDir(), 'ip2asn'); fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `upload-${process.pid}-${Date.now()}.tmp`);
+    try {
+      await new Promise((res, rej) => { const w = fs.createWriteStream(tmp, { mode: 0o640 }); part.file.pipe(w).on('finish', res).on('error', rej); part.file.on('error', rej); });
+      if (part.file.truncated) return reply.code(400).send({ error: `Fichier trop volumineux (${IP2ASN_LIMITS.fileBytes / 1048576} Mo max)` });
+      return await ip2done(req, 'upload', await m.installIp2asn([tmp], `fichier envoyé (${orig})`), { name: orig });
+    } finally { try { fs.unlinkSync(tmp); } catch {} }
+  });
+  /** « Simuler sur l'historique » : connexions des 7 derniers jours qui seraient refusées aujourd'hui. Lecture seule. */
+  app.post('/simulate', { preHandler: admin, config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async () => (await import('../services/accessSim.js')).simulateHistory(7));
   /** 3.22.0 — « Tester une IP » : pays, ASN, opérateur, base utilisée, puis verdict et règle appliquée, sur le serveur choisi (main ou edge) */
   app.post('/ip-test', { preHandler: admin, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
     const b = req.body || {}; const sid = Number(b.server_id || config.serverId);

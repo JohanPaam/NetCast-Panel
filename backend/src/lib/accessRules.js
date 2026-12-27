@@ -54,12 +54,21 @@ export function ispDecision(line, geo, allowed, L) {
  * Décision d'accès complète d'une line. ctx = { status, ip, ua, geo, allowed, inCidr(ip, cidr), lists: { uas, isps, ispsAll }, blockVpn, blockDatacenter }.
  * Renvoie { ok, reason?, rule?, scope?, allowlisted?, asn_unknown?, setIspLock? } — setIspLock : ASN à mémoriser pour une line « ISP lock » vue pour la première fois.
  */
+/**
+ * 3.23.0 — user-agent AUTORISÉ d'une line, deux modes comme pour les user-agents bloqués :
+ *   « VLC »  → contient (comportement de toujours : les entrées existantes ne changent pas)
+ *   « =VLC » → exactement égal (le « = » en tête choisit le mode, il ne fait pas partie du texte)
+ */
+export function allowedUaMatches(entry, ua) {
+  const e = String(entry ?? '').trim();
+  return e.startsWith('=') ? uaRuleMatches({ pattern: e.slice(1), mode: 'exact' }, ua) : uaRuleMatches({ pattern: e, mode: 'contains' }, ua);
+}
 export function accessDecision(line, ctx) {
   const { status, ip, ua = '', geo = {}, allowed = false, inCidr, lists = {}, blockVpn = true, blockDatacenter = true } = ctx;
   if (status !== 'Active') return { ok: false, reason: status };
   if (line.allowed_ips?.length && !line.allowed_ips.some((c) => inCidr(ip, c))) return { ok: false, reason: 'IP not allowed' };
   if (!line.bypass_ua) { const r = uaBlockedBy(lists.uas, ua); if (r) return { ok: false, reason: 'User-Agent blocked', rule: r.pattern, mode: r.mode }; }
-  if (line.allowed_user_agents?.length && !line.allowed_user_agents.some((p) => String(ua).toLowerCase().includes(String(p).toLowerCase()))) return { ok: false, reason: 'User-Agent not allowed' };
+  if (line.allowed_user_agents?.length && !line.allowed_user_agents.some((p) => allowedUaMatches(p, ua))) return { ok: false, reason: 'User-Agent not allowed' };
   if (line.forced_country && geo.country && geo.country !== line.forced_country) return { ok: false, reason: 'Country not allowed' };
   let setIspLock = null;
   if (line.is_isplock && geo.asn) {

@@ -3,12 +3,13 @@ import { useUrlParam } from '../lib/urlParam.js';
 import { t } from '../lib/i18n.js';
 import { pushState, enablePush, disablePush, isIOS, isStandalone } from '../lib/push.js';
 import { useEffect, useState, useRef } from 'react';
-import { Plus, Trash2, Ban, RefreshCw, ShieldCheck, Save, KeyRound, Pencil, Send, ExternalLink, Eye } from 'lucide-react';
+import { Plus, Trash2, Ban, RefreshCw, ShieldCheck, Save, KeyRound, Pencil, Send, ExternalLink, Eye, ArrowUp, ArrowDown } from 'lucide-react';
 import { get, post, put, del, api, fmtDate, fmtDuration, fmtBytes, getAccess } from '../lib/api.js';
 import { THEMES, applyTheme, themeLayout, setMenuLayout } from '../lib/theme.js';
 import { FFMPEG_DEFAULTS, buildFfmpegArgs } from '../lib/ffmpegArgs.js';
 import { useAuth } from '../lib/auth.jsx';
 import { uaRuleMatches } from '../lib/uaMatch.js';
+import FileBrowser from '../components/FileBrowser.jsx';
 import { useRealtime } from '../lib/ws.js';
 import { Modal, Field, Input, Select, Toggle, Badge, PageHeader, useToast, useConfirm, Tabs, Empty, Textarea, Copyable, Spinner } from '../components/ui.jsx';
 import { CreditHistory } from './Users.jsx';
@@ -83,6 +84,76 @@ export function Connections() {
 }
 
 // ---------------- Sécurité ----------------
+/** Base ASN « ip2asn » (3.23.0) : troisième source — source automatique ou fichier manuel, contrôle avant remplacement, retour arrière, ordre des sources */
+const ASN_SRC_LABEL = { dbip: 'DB-IP Lite (intégrée)', routeviews: 'RouteViews + DB-IP (intégrée)', ip2asn: 'ip2asn (iptoasn.com)' };
+function Ip2asnCard() {
+  const [st, setSt] = useState(null); const [busy, setBusy] = useState(''); const [browse, setBrowse] = useState(false); const toast = useToast(); const fileRef = useRef(null);
+  const load = () => get('/security/ip2asn').then(setSt).catch(() => {});
+  useEffect(() => { load(); }, []);
+  const run = async (key, fn) => { setBusy(key); try { const r = await fn(); if (r.ok === false) toast.error(t('Refusé : {0}. L\'ancienne base reste en service.', r.reason)); else toast.success(r.same ? t('Même base que celle en service : rien à changer') : t('Base contrôlée et mise en service')); } catch (e) { toast.error(e); } finally { setBusy(''); load(); } };
+  const upload = (file) => { if (!file) return; const fd = new FormData(); fd.append('file', file); run('upload', () => api('/security/ip2asn/upload', { method: 'POST', body: fd })); };
+  const setMode = async (mode) => { try { await post('/security/ip2asn/settings', { mode }); load(); } catch (e) { toast.error(e); } };
+  const move = async (i, d) => { const o = [...st.order]; const j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; try { await post('/security/ip2asn/settings', { order: o }); load(); } catch (e) { toast.error(e); } };
+  if (!st) return null;
+  const c = st.current; const n = (x) => Number(x || 0).toLocaleString('fr-FR');
+  return <div className="card p-4 text-xs text-slate-400 space-y-3">
+    <div className="flex flex-wrap items-center gap-2"><p className="font-medium text-slate-200">{t('Base ASN ip2asn (troisième source)')}</p>
+      {c ? <Badge color="green">{t('en service')}</Badge> : <Badge color="yellow">{t('aucune base')}</Badge>}</div>
+    <p>{t('Base tenue à jour d\'après les annonces réelles des opérateurs, donc plus fraîche que les bases embarquées. Le main la contrôle puis la distribue : tous les serveurs utilisent exactement la même. Données : iptoasn.com, domaine public (licence PDDL v1.0).')}</p>
+    {c && <div className="rounded-lg border border-line bg-bg-3/60 p-3 space-y-1 text-slate-300">
+      <div>{t('En service depuis le {0}', fmtDate(c.date))} · {t('{0} plages IPv4, {1} plages IPv6', n(c.v4), n(c.v6))}{c.invalid ? ` · ${t('{0} lignes invalides ignorées', n(c.invalid))}` : ''}</div>
+      <div className="text-slate-400">{t('Origine :')} {c.source} · {fmtBytes(c.size)} · {t('empreinte')} <span className="font-mono">{String(c.sha256).slice(0, 12)}</span></div>
+    </div>}
+    {st.last && st.last.ok === false && <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-red-300" role="alert">{t('Dernier fichier refusé le {0} ({1}) : {2}.', fmtDate(st.last.at), st.last.source, st.last.reason)} {c ? t('L\'ancienne base est restée en service.') : ''}</div>}
+    <div className="flex flex-wrap items-end gap-2">
+      <Field label={t('Source')} className="!mb-0"><Select className="!w-72" value={st.mode} onChange={(e) => setMode(e.target.value)} options={[{ value: 'auto', label: t('Automatique — téléchargée chaque semaine') }, { value: 'manual', label: t('Fichier manuel — jamais remplacé tout seul') }]} /></Field>
+      <button className="btn-secondary !py-2" disabled={!!busy} onClick={() => run('dl', () => post('/security/ip2asn/download'))}>{busy === 'dl' ? <Spinner /> : <RefreshCw size={13} />}{t('Télécharger maintenant')}</button>
+      <input ref={fileRef} type="file" accept=".tsv,.gz" className="hidden" aria-label={t('Fichier ip2asn à envoyer')} onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
+      <button className="btn-secondary !py-2" disabled={!!busy} onClick={() => fileRef.current?.click()}>{busy === 'upload' ? <Spinner /> : null}{t('Envoyer un fichier')}</button>
+      <button className="btn-secondary !py-2" disabled={!!busy} onClick={() => setBrowse(true)}>{busy === 'use' ? <Spinner /> : null}{t('Choisir un fichier du serveur')}</button>
+      {st.previous && <button className="btn-secondary !py-2" disabled={!!busy} title={t('Version du {0} ({1})', fmtDate(st.previous.date), st.previous.source)} onClick={() => run('back', () => post('/security/ip2asn/rollback'))}>{busy === 'back' ? <Spinner /> : null}{t('Revenir à la version précédente')}</button>}
+    </div>
+    {st.mode === 'manual' ? <p>{t('Fichier manuel : le téléchargement hebdomadaire est arrêté, votre fichier n\'est jamais écrasé. « Télécharger maintenant » reste possible si vous le demandez.')}</p>
+      : <p>{t('Automatique : un fichier envoyé ou déposé est pris en compte, puis remplacé au téléchargement suivant{0}.', st.last_download ? t(' (dernier : {0})', fmtDate(st.last_download)) : '')}</p>}
+    <p>{t('Dépôt par SFTP, sur le main : dossier')} <span className="font-mono text-slate-300 break-all">{st.dir}</span>. {t('Un fichier nommé')} <span className="font-mono text-slate-300">ip2asn-v4.tsv.gz</span>, <span className="font-mono text-slate-300">ip2asn-v6.tsv.gz</span> {t('ou')} <span className="font-mono text-slate-300">ip2asn-combined.tsv.gz</span> {t('(ou les mêmes en .tsv) est contrôlé puis mis en service tout seul, une minute après la fin du dépôt. Maximum {0} Mo par fichier.', st.limits.file_mb)}</p>
+    <div className="border-t border-line pt-3">
+      <p className="font-medium text-slate-200 mb-1">{t('Ordre des sources ASN')}</p>
+      <p className="mb-2">{t('La première source qui connaît l\'adresse répond. « Tester une IP » indique laquelle. Changer l\'ordre peut changer l\'ASN de certaines adresses, donc refuser des lines en « verrou ISP ».')}</p>
+      <ol className="space-y-1">{st.order.map((k, i) => <li key={k} className="flex items-center gap-2 text-slate-300"><span className="w-4 text-slate-500">{i + 1}.</span><span className="flex-1 min-w-0 truncate">{ASN_SRC_LABEL[k] || k}{k === 'ip2asn' && !c ? <span className="text-slate-500"> — {t('pas encore de base')}</span> : null}</span>
+        <button className="btn-icon !p-1" disabled={i === 0} aria-label={t('Monter {0}', ASN_SRC_LABEL[k] || k)} onClick={() => move(i, -1)}><ArrowUp size={14} /></button>
+        <button className="btn-icon !p-1" disabled={i === st.order.length - 1} aria-label={t('Descendre {0}', ASN_SRC_LABEL[k] || k)} onClick={() => move(i, 1)}><ArrowDown size={14} /></button></li>)}</ol>
+    </div>
+    <FileBrowser open={browse} mode="file" multiple browseUrl="/security/ip2asn/files" title={t('Fichier ip2asn du dossier geoip')} hint={t('Seuls les fichiers .tsv et .tsv.gz du dossier geoip du main sont proposés. Pour une base en deux fichiers (IPv4 et IPv6), cochez les deux.')} onClose={() => setBrowse(false)}
+      onSelect={(p) => { setBrowse(false); run('use', () => post('/security/ip2asn/use', { names: p.files.map((f) => f.name) })); }} />
+  </div>;
+}
+
+/** « Simuler sur l'historique » (3.23.0) : connexions des 7 derniers jours qui seraient refusées avec les bases et les règles actuelles. Aucun effet sur les lecteurs. */
+function SimulateCard() {
+  const [res, setRes] = useState(null); const [busy, setBusy] = useState(false); const toast = useToast();
+  const run = async () => { setBusy(true); try { setRes(await post('/security/simulate')); } catch (e) { toast.error(e); } finally { setBusy(false); } };
+  const csv = () => {
+    const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; }; // pas de formule exécutée à l'ouverture dans un tableur
+    const rows = [['line', 'ip', 'pays', 'as', 'operateur', 'motif', 'regle', 'connexions', 'derniere'], ...res.rows.map((r) => [r.line, r.ip, r.country, r.asn ? `AS${r.asn}` : '', r.isp, r.reason, r.rule, r.n, r.last])];
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' })); a.download = `simulation-acces-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  const n = (x) => Number(x || 0).toLocaleString('fr-FR');
+  return <div className="card p-4 text-xs text-slate-400 space-y-3">
+    <div className="flex flex-wrap items-center gap-2"><p className="font-medium text-slate-200">{t('Simuler sur l\'historique')}</p>
+      <button className="btn-primary !py-1.5 ml-auto" disabled={busy} onClick={run}>{busy ? <Spinner /> : null}{t('Lancer la simulation')}</button>
+      {res?.rows?.length > 0 && <button className="btn-secondary !py-1.5" onClick={csv}>{t('Exporter (CSV)')}</button>}</div>
+    <p>{t('Reprend les connexions acceptées des 7 derniers jours et liste celles qui seraient refusées aujourd\'hui, avec les bases et les règles actuelles. À lancer après un changement de base, d\'ordre des sources ou de règle, avant d\'attendre les tickets. Aucun lecteur n\'est coupé, rien n\'est modifié.')}</p>
+    {res && <div className="space-y-2" role="status">
+      <div className={`rounded-lg border p-3 ${res.refused ? 'border-amber-500/40 bg-amber-500/10 text-amber-300' : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'}`}>
+        {res.refused ? t('{0} connexions sur {1} seraient refusées, pour {2} lines sur {3}.', n(res.refused), n(res.connections), n(res.refused_lines), n(res.lines)) : t('Aucune des {0} connexions des 7 derniers jours ne serait refusée ({1} lines).', n(res.connections), n(res.lines))}
+        {res.truncated ? ' ' + t('Historique très volumineux : seules les combinaisons les plus fréquentes ont été examinées.') : ''}</div>
+      {res.rows.length > 0 && <div className="overflow-x-auto rounded-lg border border-line max-h-[60vh] overflow-y-auto"><table className="w-full text-xs min-w-[720px]"><thead><tr><th className="th">{t('Line')}</th><th className="th">{t('IP')}</th><th className="th">{t('AS / opérateur')}</th><th className="th">{t('Motif')}</th><th className="th">{t('Règle')}</th><th className="th text-right">{t('Connexions')}</th></tr></thead>
+        <tbody>{res.rows.map((r, i) => <tr key={i}><td className="td font-medium text-slate-200">{r.line}</td><td className="td font-mono">{r.ip}</td><td className="td">{r.asn ? `AS${r.asn}` : t('ASN inconnu')}<div className="text-slate-500 truncate max-w-[220px]">{r.isp || ''}</div></td><td className="td">{r.reason}</td><td className="td font-mono">{r.rule || '—'}</td><td className="td text-right font-mono">{n(r.n)}</td></tr>)}</tbody></table></div>}
+      {res.more > 0 && <p>{t('{0} lignes de plus ne sont pas affichées (les plus fréquentes d\'abord).', n(res.more))}</p>}
+    </div>}
+  </div>;
+}
+
 /** Essai en direct des user-agents bloqués (3.22.0) : on tape un user-agent, on voit quelles règles le bloqueraient */
 function UaTry({ rules, single = false }) {
   const [ua, setUa] = useState('');
@@ -112,9 +183,9 @@ function GeoIpCard() {
     <div className="flex flex-wrap items-center gap-2"><p className="font-medium text-slate-200">{t('Bases pays / ASN (pays, ISP, VPN, hébergeurs)')}</p>{st && <Badge color={bad ? 'red' : 'green'}>{bad ? t('à vérifier') : t('à jour')}</Badge>}
       <button className="btn-secondary !py-1 ml-auto" disabled={busy} onClick={async () => { setBusy(true); try { const r = await post('/security/geoip/update'); r.ok ? toast.success(r.output.split('\n').pop()) : toast.error(r.output || t('Échec')); load(); } catch (e) { toast.error(e); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'animate-spin' : ''} />{t('Mettre à jour les bases')}</button></div>
     <p>{t('Chaque serveur a ses propres bases et les met à jour tous les mois. Le contrôle se fait sur le serveur qui sert le flux : une base absente ou ancienne sur un edge laisse passer ce que le main bloquerait. Une IP sans ASN dans la base principale est cherchée dans la base de complément.')}</p>
-    {st?.servers?.length > 0 && <div className="overflow-x-auto rounded-lg border border-line"><table className="w-full text-xs min-w-[560px]"><thead><tr><th className="th">{t('Serveur')}</th><th className="th">{t('Base ASN')}</th><th className="th">{t('Complément')}</th><th className="th">{t('Base pays')}</th><th className="th">{t('État')}</th></tr></thead>
+    {st?.servers?.length > 0 && <div className="overflow-x-auto rounded-lg border border-line"><table className="w-full text-xs min-w-[680px]"><thead><tr><th className="th">{t('Serveur')}</th><th className="th">{t('Base ASN')}</th><th className="th">{t('Complément')}</th><th className="th">ip2asn</th><th className="th">{t('Base pays')}</th><th className="th">{t('État')}</th></tr></thead>
       <tbody>{st.servers.map((s) => <tr key={s.id}><td className="td font-medium text-slate-200">{s.name} <span className="text-slate-500">{s.type}</span></td>
-        <td className="td">{s.status ? base(s.status.asn, s.status.asn_date) : '—'}</td><td className="td">{s.status ? base(s.status.asn2, s.status.asn2_date) : '—'}</td><td className="td">{s.status ? base(s.status.country, s.status.date) : '—'}</td>
+        <td className="td">{s.status ? base(s.status.asn, s.status.asn_date) : '—'}</td><td className="td">{s.status ? base(s.status.asn2, s.status.asn2_date) : '—'}</td><td className="td">{s.status?.ip2asn ? <>{String(s.status.ip2asn.date).slice(0, 10)}<span className="text-slate-500 font-mono"> · {String(s.status.ip2asn.sha256).slice(0, 8)}</span></> : <span className="text-slate-500">—</span>}</td><td className="td">{s.status ? base(s.status.country, s.status.date) : '—'}</td>
         <td className="td">{s.problems.length ? <span className="text-amber-300">{s.problems.join(' ; ')}</span> : <span className="text-emerald-300">{t('correct')}</span>}</td></tr>)}</tbody></table></div>}
     <div className="border-t border-line pt-3 space-y-2">
       <p className="font-medium text-slate-200">{t('Tester une IP')}</p>
@@ -130,7 +201,7 @@ function GeoIpCard() {
           {res.verdict === 'blocked' && <span>{res.rule ? t('par la règle « {0} » ({1})', res.rule, res.scope === 'all' ? t('toutes les lines') : res.scope === 'normal' ? t('lines normales') : t('user-agent')) : res.reason}</span>}
           {res.verdict === 'asn_unknown' && <span>{t('aucune base de ce serveur ne connaît l\'ASN de cette IP : aucune règle ASN ne peut s\'appliquer.')}</span>}</div>
         <div><span className="font-mono">{res.ip}</span> → {flag(res.country)} {res.country || t('pays inconnu')} · {res.asn ? <b>AS{res.asn}</b> : <b className="text-amber-300">{t('ASN inconnu')}</b>} · {res.isp || t('opérateur inconnu')}{res.vpn ? <Badge color="red">VPN</Badge> : res.datacenter ? <Badge color="red">{t('hébergeur')}</Badge> : null}</div>
-        <div className="text-slate-400">{t('Base utilisée :')} {res.asn_source || '—'}{res.asn_source ? ` (${res.asn_source === res.bases?.asn2 ? res.bases?.asn2_date : res.bases?.asn_date || '?'})` : ''} · {t('serveur')} #{res.server_id}, {t('version')} {res.version}</div>
+        <div className="text-slate-400">{t('Base utilisée :')} {res.asn_source || '—'}{res.asn_source ? ` (${(res.asn_source === res.bases?.asn2 ? res.bases?.asn2_date : res.asn_source === res.bases?.asn ? res.bases?.asn_date : String(res.bases?.ip2asn?.date || '').slice(0, 10)) || '?'})` : ''} · {t('serveur')} #{res.server_id}, {t('version')} {res.version}</div>
         {res.line && <div className="text-slate-400">{t('Line testée :')} <b>{res.line}</b></div>}
         {res.line_missing && <div className="text-amber-300">{t('Line introuvable : seul le blocage « Toutes les lines » a été testé.')}</div>}
         {res.normal_rule && <div className="text-amber-300">{t('Une line normale serait bloquée par la règle « {0} » (portée « Lines normales »).', res.normal_rule)}</div>}
@@ -180,6 +251,8 @@ function SecuritySettings() {
   return <div className="space-y-4">
     <div className="flex flex-wrap justify-end gap-2"><button className="btn-secondary" title={t('Invalide tous les liens internes /internal/… déjà émis (à faire si un lien interne a pu fuiter). Les relais entre serveurs se coupent quelques secondes puis repartent.')} onClick={async () => { try { await post('/security/rotate-internal-tokens', {}); toast.success(t('Jetons internes régénérés')); } catch (e) { toast.error(e); } }}><KeyRound size={16} />{t('Régénérer les jetons internes')}</button><button className="btn-primary" onClick={save}><Save size={16} />{t('Enregistrer')}</button></div>
     <GeoIpCard />
+    <Ip2asnCard />
+    <SimulateCard />
     {SEC_SETTINGS.map((g) => <div key={g.group} className="card p-4"><h3 className="font-medium mb-3">{g.group}</h3>
       <div className="grid md:grid-cols-2 gap-x-8 gap-y-4">{g.items.map(([k, t, l, d]) => <div key={k} className="flex items-start justify-between gap-4 border-b border-line/50 pb-3">
         <div className="min-w-0"><div className="text-sm text-slate-200">{l}</div><div className="text-xs text-slate-500 mt-0.5">{d}</div></div>

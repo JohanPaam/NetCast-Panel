@@ -261,7 +261,7 @@ function LineForm({ data, refs, admin, onClose, onSaved }) {
         <Field label={t('Formats autorisés')}><div className="flex gap-4 pt-1">{['ts', 'm3u8'].map((o) => <label key={o} className="text-sm flex items-center gap-1"><input type="checkbox" className="accent-indigo-500" checked={(f.allowed_outputs || []).includes(o)} onChange={(e) => setF({ ...f, allowed_outputs: e.target.checked ? [...(f.allowed_outputs || []), o] : (f.allowed_outputs || []).filter((x) => x !== o) })} />{o}</label>)}</div></Field>
         {admin && <>
           <Field label={t('IPs autorisées (CIDR, une par ligne)')}><Textarea rows={2} value={Array.isArray(f.allowed_ips) ? f.allowed_ips.join('\n') : f.allowed_ips || ''} onChange={s('allowed_ips')} /></Field>
-          <Field label={t('User-Agents autorisés (contient, un par ligne)')}><Textarea rows={2} value={Array.isArray(f.allowed_user_agents) ? f.allowed_user_agents.join('\n') : f.allowed_user_agents || ''} onChange={s('allowed_user_agents')} /></Field>
+          <Field label={t('User-Agents autorisés (un par ligne)')} hint={t('Par défaut : le user-agent du lecteur doit contenir ce texte. Commencez la ligne par = pour exiger exactement ce texte (ex. =MonApp/2.1).')}><Textarea rows={2} value={Array.isArray(f.allowed_user_agents) ? f.allowed_user_agents.join('\n') : f.allowed_user_agents || ''} onChange={s('allowed_user_agents')} /></Field>
           <Field label={t('Notes admin')} className="sm:col-span-2"><Input value={f.notes || ''} onChange={s('notes')} /></Field>
         </>}
         <Field label={t('Notes revendeur')}><Input value={f.reseller_notes || ''} onChange={s('reseller_notes')} /></Field>

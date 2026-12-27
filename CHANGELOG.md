@@ -1,5 +1,48 @@
 # Historique des versions — NetCast
 
+## [3.23.0] — 2026-12-27 — Sécurité : troisième base ASN (ip2asn), simulation avant activation, user-agents autorisés en deux modes
+
+**Ordre de mise à jour : le main d'abord, puis chaque edge.** Le main prépare la base de données et distribue la nouvelle base aux edges ; un edge pas encore à jour continue avec les deux bases de la 3.22.0.
+
+### Troisième source ASN : la base « ip2asn »
+Les deux bases embarquées datent de juin 2026 et leur éditeur n'en publie plus de nouvelles. La base ip2asn est construite d'après les annonces réelles des opérateurs sur Internet et republiée en continu. Données : iptoasn.com, domaine public (licence PDDL v1.0).
+
+**Rien à faire pour l'avoir** : environ 2 minutes après la mise à jour du main, il la télécharge, la contrôle et la met en service. Les edges reprennent ensuite exactement le même fichier (1 à 5 minutes après leur propre mise à jour). Puis une fois par semaine.
+
+Tout se règle dans **Sécurité → Paramètres de sécurité → « Base ASN ip2asn »** :
+- **Source : Automatique** (par défaut) ou **Fichier manuel**. En « Fichier manuel », le téléchargement hebdomadaire est arrêté : votre fichier n'est jamais écrasé.
+- **Télécharger maintenant** : sans attendre la semaine suivante.
+- **Envoyer un fichier** depuis votre ordinateur (`.tsv` ou `.tsv.gz`, 64 Mo maximum).
+- **Choisir un fichier du serveur** : seuls les fichiers du dossier de dépôt sont proposés.
+- **Dépôt par SFTP** : déposez le fichier **sur le main**, dans le dossier **`/var/lib/iptv-panel/geoip/`**, sous le nom **`ip2asn-v4.tsv.gz`** (IPv4), **`ip2asn-v6.tsv.gz`** (IPv6) ou **`ip2asn-combined.tsv.gz`** (les deux), ou les mêmes noms en `.tsv`. Il est pris en compte tout seul, une minute après la fin du dépôt. Le chemin exact de votre installation est affiché dans la page. Le fichier doit être lisible par l'utilisateur `iptv`.
+- **Revenir à la version précédente** : un clic, sur tous les serveurs.
+
+Le format attendu est celui d'iptoasn.com : une plage par ligne, séparée par des tabulations — IP de début, IP de fin, numéro d'AS, code pays, nom de l'opérateur. Les plages « AS 0 / Not routed » sont ignorées.
+
+**Un fichier est toujours contrôlé en entier avant de remplacer l'ancien.** Fichier trop gros, tronqué, illisible, d'un autre format, ou deux fois plus petit que la base en service : il est refusé, **l'ancienne base reste en service** et la raison est affichée dans la page. Les lignes invalides isolées sont comptées et ignorées.
+
+**Même base partout.** Le tableau « Bases par serveur » a une colonne ip2asn (date et empreinte). Un edge dont la base diffère de celle du main est signalé.
+
+**Ordre des sources.** La première source qui connaît l'adresse répond ; « Tester une IP » indique laquelle. Par défaut : DB-IP, puis RouteViews, puis ip2asn — la nouvelle base ne répond donc que pour les adresses que les deux autres ignorent, et rien ne change pour les autres. L'ordre se modifie avec les flèches. Mettre ip2asn en premier donne des données plus fraîches mais change l'ASN d'environ 3 % des adresses : **lancez la simulation avant** (ci-dessous), surtout si vous utilisez le « verrou ISP ».
+
+**Ce que la mesure montre.** Sur 200 000 adresses tirées au hasard dont le pays est connu : 15,4 % sans ASN avec la base d'origine, 10,2 % avec deux bases (3.22.0), **9,7 % avec les trois**. Ce reste n'est pas un trou : d'après la base ip2asn, ces adresses ne sont annoncées par aucun opérateur (« non routées »). Personne ne peut se connecter depuis elles ; elles restent marquées « ASN inconnu ». Le vrai gain de la troisième base est la fraîcheur : une plage attribuée ou reprise par un hébergeur depuis juin est maintenant reconnue.
+
+**Charge sur les serveurs.** La base est gardée en mémoire : environ 60 Mo par processus du panel (un edge à 1 cœur n'a qu'un processus). Son chargement prend 5 à 10 secondes de calcul en arrière-plan au démarrage et à chaque nouvelle base, par petits morceaux : les lecteurs ne sont pas gênés. Aucune requête en base par connexion.
+
+### Simuler sur l'historique — avant d'activer, pas après les tickets
+**Sécurité → Paramètres de sécurité → « Simuler sur l'historique ».** L'outil reprend les connexions acceptées des 7 derniers jours et liste celles qui seraient refusées aujourd'hui, avec les bases et les règles actuelles : line, IP, AS, opérateur, motif, règle, nombre de connexions. Le total est en tête, la liste s'exporte en CSV. **Aucun lecteur n'est coupé, rien n'est modifié.**
+
+À lancer après la mise à jour, puis après tout changement de base, d'ordre des sources ou de règle. Les lines listées à tort se règlent dans leur fiche (« autoriser hébergeur », « autoriser VPN ») ou par la liste d'autorisation.
+
+### User-agents autorisés d'une line : deux modes
+Dans la fiche d'une line, « User-Agents autorisés » :
+- une ligne ordinaire = **contient**, comme avant. **Les lines existantes ne changent pas.**
+- une ligne qui commence par **`=`** = **exactement**. Exemple : `=MonApp/2.1` n'accepte que ce user-agent, pas `MonApp/2.1 (copie)`.
+Majuscules et minuscules ne comptent pas.
+
+### Vérifications renforcées
+Le contrôle d'accès est maintenant vérifié à chaque version par de vraies requêtes sur un vrai serveur : chaque chemin (lecture .ts, playlist et segment HLS, lien à jeton, replay, playlist M3U, EPG, ancienne API, API des applications, espace client) est essayé depuis une adresse bloquée puis depuis une adresse autorisée, et un lecteur .ts déjà connecté est coupé quand une règle qui le concerne est créée.
+
 ## [3.22.0] — 2026-12-27 — Sécurité : un ASN bloqué pouvait laisser passer une connexion ; user-agents bloqués en deux modes
 
 **Ordre de mise à jour : le main d'abord, puis chaque edge.** Le contrôle se fait sur le serveur qui sert le flux : tant qu'un edge n'est pas à jour, il garde l'ancien comportement. Le main doit passer en premier (il prépare la base de données).

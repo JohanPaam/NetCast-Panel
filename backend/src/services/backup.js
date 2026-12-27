@@ -24,7 +24,7 @@ let running = false;
 /** Ligne d'en-tête ajoutée à chaque dump généré par le panel (lue par inspectDump). */
 const VERSION_HEADER = () => `-- NetCast version ${config.version}\n`;
 
-const BACKUP_SKIP_DATA = ['epg_programmes', 'server_stats'];
+const BACKUP_SKIP_DATA = ['epg_programmes', 'server_stats', 'geo_bases'];
 // Budget CPU de la sauvegarde (3.4.2) : la somme pg_dump + gzip + processus PostgreSQL qui exécute les COPY est mesurée toutes les
 // 2 s dans /proc, et le débit est ajusté pour qu'elle reste sous backup_cpu_percent (défaut 20 % d'UN cœur). Un débit fixe ne
 // suffisait pas : sur certaines bases (grosses fiches JSON), PostgreSQL consommait un demi-cœur pour quelques Mo/s.

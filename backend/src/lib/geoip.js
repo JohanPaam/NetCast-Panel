@@ -3,10 +3,21 @@
 import fs from 'node:fs';
 import maxmind from 'maxmind';
 import { config } from '../config.js';
+import { ip2asnLookup } from './ip2asn.js';
 
 let asnReader = null;
 let asn2Reader = null; // 3.22.0 — base ASN de complément (RouteViews + DB-IP) : interrogée quand la base principale ne connaît pas l'IP
 let countryReader = null;
+// 3.23.0 — troisième source : base « ip2asn » (fichier texte, chargé en mémoire par services/ip2asnBase.js)
+let ip2asnTable = null; let ip2asnInfo = null;
+export const IP2ASN_NAME = 'ip2asn (iptoasn.com)';
+export function setIp2asn(table, meta) { ip2asnTable = table; ip2asnInfo = table ? meta : null; }
+export const ip2asnMeta = () => ip2asnInfo;
+/** Ordre d'interrogation des sources ASN : la première qui connaît l'adresse répond. Réglable (Sécurité → Paramètres). */
+export const ASN_SOURCES = ['dbip', 'routeviews', 'ip2asn'];
+let asnOrderList = ASN_SOURCES;
+export function setAsnOrder(v) { const o = String(v || '').split(',').map((x) => x.trim()).filter((x) => ASN_SOURCES.includes(x)); asnOrderList = [...new Set([...o, ...ASN_SOURCES])]; }
+export const asnOrder = () => asnOrderList;
 
 // ASN de datacenters / VPN grand public — liste éditable, complétée par la table blocked_isps
 export const DATACENTER_ASN_INFO = {
@@ -52,20 +63,25 @@ export async function initGeoIp() {
   try { const pj = req('@ip-location-db/dbip-country-mmdb/package.json'); const v = String(pj.version || ''); const m = v.match(/(\d{4})(\d{2})(\d{2})/); geoipSource.date = m ? `${m[1]}-${m[2]}-${m[3]}` : v; } catch {}
   return { asn: !!asnReader, country: !!countryReader, source: geoipSource };
 }
-export const geoipStatus = () => ({ ...geoipSource, asn: asnReader ? geoipSource.asn : null, asn2: asn2Reader ? geoipSource.asn2 : null, country: countryReader ? geoipSource.country : null });
+export const geoipStatus = () => ({ ...geoipSource, asn: asnReader ? geoipSource.asn : null, asn2: asn2Reader ? geoipSource.asn2 : null, country: countryReader ? geoipSource.country : null,
+  ip2asn: ip2asnInfo ? { sha256: ip2asnInfo.sha256, date: ip2asnInfo.date, v4: ip2asnInfo.v4, v6: ip2asnInfo.v6, source: ip2asnInfo.source, load_ms: ip2asnInfo.load_ms } : null, order: asnOrder() });
 
 export function lookupIp(ip) {
   const out = { country: null, asn: null, isp: null, datacenter: false, vpn: false }; // datacenter = hébergeur OU VPN (statistiques, détection de restream) ; vpn = VPN connu
   ip = String(ip || '').replace(/^::ffff:/i, '');
   if (!ip || ip === '127.0.0.1' || ip === '::1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) return out;
   try {
-    let a = asnReader ? asnReader.get(ip) : null; let from = geoipSource.asn;
-    if (!a?.autonomous_system_number && asn2Reader) { a = asn2Reader.get(ip); from = geoipSource.asn2; }
-    if (a?.autonomous_system_number) {
-      out.asn = a.autonomous_system_number; out.asn_source = from;
-      out.isp = a.autonomous_system_organization ?? null;
+    let hit = null;
+    for (const src of asnOrder()) {
+      if (src === 'ip2asn') { const r = ip2asnLookup(ip2asnTable, ip); if (r) hit = { asn: r.asn, isp: r.name || null, from: IP2ASN_NAME }; }
+      else { const rdr = src === 'dbip' ? asnReader : asn2Reader; const a = rdr ? rdr.get(ip) : null; if (a?.autonomous_system_number) hit = { asn: a.autonomous_system_number, isp: a.autonomous_system_organization ?? null, from: src === 'dbip' ? geoipSource.asn : geoipSource.asn2 }; }
+      if (hit) break;
+    }
+    if (hit) {
+      out.asn = hit.asn; out.asn_source = hit.from;
+      out.isp = hit.isp;
       const kind = asnKind(out.asn); out.datacenter = !!kind; out.vpn = kind === 'vpn';
-    } else out.asn_unknown = true; // adresse publique sans ASN (base absente, ou plage inconnue des deux bases)
+    } else out.asn_unknown = true; // adresse publique sans ASN : aucune source ne la connaît (le plus souvent une adresse non annoncée sur Internet)
     if (countryReader) {
       const c = countryReader.get(ip);
       out.country = c?.country?.iso_code ?? c?.country_code ?? null;   // GeoLite2 ou DB-IP Lite

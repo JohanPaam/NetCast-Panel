@@ -99,25 +99,4 @@ test('état des bases : absente ou trop ancienne = signalé', () => {
 const src = (f) => fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
 /** corps d'une route : du texte de départ jusqu'à la route suivante */
 const body = (s, start) => { const i = s.indexOf(start); assert.ok(i >= 0, `route introuvable : ${start}`); const rest = s.slice(i + start.length); const j = rest.search(/\n  app\.(get|post)\(|\n  \/\/ -{5,}/); return rest.slice(0, j < 0 ? 4000 : j); };
-test('chaque chemin de lecture et d\'API d\'une line passe par le contrôle d\'accès', () => {
-  const pb = src('xtream/playback.js'), api = src('xtream/playerApi.js'), st = src('xtream/stalker.js'), cp = src('routes/clientPlayer.js'), la = src('services/lineAuth.js');
-  const full = /checkLineAccess\(line, req\)/, glob = /globalBlock\(req/;
-  assert.match(body(pb, 'async function authLine('), full, 'films, séries');
-  assert.match(body(pb, 'async function playLive('), full, 'direct .ts / .m3u8, redirection vers un edge, lien à jeton');
-  assert.match(body(pb, "app.get('/play/token.php'"), glob, 'émission d\'un jeton');
-  assert.match(body(pb, "app.get('/play/:token/hls/:id/:seg'"), glob, 'segments HLS d\'un lien à jeton');
-  assert.match(body(pb, "app.get('/hls/:username/:password/:id/:seg'"), glob, 'segments HLS');
-  assert.match(body(pb, "app.get('/timeshift/:username/:password/:duration/:start/seg/:seg'"), glob, 'segments du replay');
-  assert.match(body(pb, 'const timeshiftInner = async'), full, 'replay');
-  assert.match(pb, /relayBlocked\(/, 'relais .ts : contrôle répété pendant la lecture');
-  assert.match(body(api, 'const handler = async'), /checkLineAccess\(line, req\)[\s\S]{0,400}ISP blocked/, 'API des applications');
-  assert.match(body(api, 'const legacyHandler = async'), glob, 'ancienne API');
-  assert.match(body(api, "app.get('/get.php'"), glob, 'playlist M3U');
-  assert.match(body(api, "app.get('/xmltv.php'"), glob, 'EPG');
-  assert.match(st, /checkLineAccess\(line, req\)/, 'portail MAC');
-  assert.match(body(cp, 'async function playGuard('), full, 'lecteur web : chaque requête de lecture');
-  assert.match(src('routes/clientPortal.js'), /globalBlock\(req/, 'espace client');
-  // le contrôle lui-même s'appuie sur la fonction pure testée plus haut, et sur les listes rechargées dans tous les processus
-  assert.match(la, /accessDecision\(line, \{/); assert.match(la, /export function globalBlock\(/);
-  assert.match(src('server.js'), /'security:changed'/); assert.match(src('plugins/security.js'), /publish\('security:changed'/);
-});
+// Le contrôle de chaque chemin de lecture est vérifié par de vraies requêtes : test/relais/paths.mjs (workflow GitHub).

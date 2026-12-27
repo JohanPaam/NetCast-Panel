@@ -39,4 +39,5 @@ export function startGeoAutoUpdate() {
   };
   setTimeout(check, 10 * 60_000).unref();
   setInterval(check, 6 * 3600 * 1000).unref();
+  setInterval(() => reportGeo().catch(() => {}), 5 * 60_000).unref(); // 3.23.0 — l'état (dont l'empreinte de la base ip2asn) suit un changement de base en quelques minutes
 }

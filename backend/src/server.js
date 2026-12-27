@@ -151,6 +151,7 @@ await loadSettings(true); bootStep('paramètres');
 if (!config.isEdge) { try { const { bootstrapConfig } = await import('./lib/servicesConfig.js'); await bootstrapConfig(); } catch (e) { console.warn('services_config :', e.message); } } // services (qui sert quoi) → réglages dérivés (v2.9.25)
 const geo = await initGeoIp(); bootStep('GeoIP');
 app.log.info({ geo }, 'GeoIP');
+import('./services/ip2asnBase.js').then((m) => m.loadIp2asn()).catch((e) => console.warn('ip2asn :', e.message)); // 3.23.0 — troisième source ASN, chargée en arrière-plan
 
 // enregistre ce serveur dans la table servers s'il n'existe pas
 const me = await one('SELECT id FROM servers WHERE id=$1', [config.serverId]);
@@ -421,8 +422,8 @@ redisSub.on('message', async (channel, msg) => {
   if (channel === 'lines:changed') { clearLocalAuthCache(); return; }
   // 3.22.0 — règle de sécurité modifiée sur le main : rechargée tout de suite dans chaque processus de chaque serveur (avant : au plus 15 s plus tard)
   if (channel === 'security:changed') { import('./plugins/security.js').then((m) => m.refreshSecurityLists(true)).catch(() => {}); return; }
-  if (channel === 'geoip:updated') { initGeoIp().then((g) => { app.log.info({ geo: g }, 'GeoIP rechargé'); if (cluster.isPrimary) import('./services/geoUpdate.js').then((m) => m.reportGeo()); }).catch(() => {}); }
-  if (channel === 'settings:changed') { clearTimeout(settingsTimer); settingsTimer = setTimeout(() => loadSettings(true).then(() => { if (ownsStreams) (config.isEdge ? loadOffairIds() : syncOffairStreams()).catch(() => {}); else loadOffairIds().catch(() => {}); }).catch(() => {}), 1500); }
+  if (channel === 'geoip:updated') { initGeoIp().then(async (g) => { app.log.info({ geo: g }, 'GeoIP rechargé'); const b = await import('./services/ip2asnBase.js'); if (cluster.isPrimary) await b.ip2asnTick(); await b.loadIp2asn(); if (cluster.isPrimary) (await import('./services/geoUpdate.js')).reportGeo(); }).catch(() => {}); }
+  if (channel === 'settings:changed') { clearTimeout(settingsTimer); settingsTimer = setTimeout(() => loadSettings(true).then(() => { import('./services/ip2asnBase.js').then((m) => m.applyAsnOrder()).catch(() => {}); if (ownsStreams) (config.isEdge ? loadOffairIds() : syncOffairStreams()).catch(() => {}); else loadOffairIds().catch(() => {}); }).catch(() => {}), 1500); }
   if (channel === `server:${config.serverId}:cmd`) {
     try {
       const { cmd, id, manual, nonce, target, seconds } = JSON.parse(msg);
@@ -468,6 +469,7 @@ if (ownsStreams) {
   startArchivePurge();
   import('./services/archiveStorage.js').then((m) => m.startArchiveStorage()).catch((e) => console.warn('archiveStorage :', e.message)); // stockage SFTP des archives (v1.1.3)
   startStatsReporter();
+  import('./services/ip2asnBase.js').then((m) => m.startIp2asn()).catch((e) => console.warn('ip2asn :', e.message)); // dépôt, téléchargement hebdomadaire (main), reprise de la base du main (edges)
   import('./services/geoUpdate.js').then((m) => { m.reportGeo(); m.startGeoAutoUpdate(); }).catch((e) => console.warn('geoUpdate :', e.message)); // bases pays / ASN de ce serveur (3.22.0)
   if (!config.isEdge) import('./services/serverService.js').then((m) => m.realignMainAddress()).catch((e) => console.warn('realignMainAddress :', e.message)); // base restaurée depuis un autre serveur (v1.1.13)
   if (!config.isEdge) { startReachability(); startRequestAutoClose(); startEpgScheduler(); startCron(); startVodFoldersScheduler(); startRecordings(); startActivityRollup(); startAsnLists(); startDiscordStatus(); startAlerts(); startEvents(); import('./services/progress.js').then((m) => m.startProgressFlush()); setTimeout(() => ensureActivityIndexes(), 60_000).unref(); startBackupScheduler(); startUpdateCheck(); startWatchStats(); startSslRenewal(); startEdgeAutoUpdate(); startEdgeAlerts(); await ensureVapid().catch((e) => app.log.warn(`VAPID : ${e.message}`)); }

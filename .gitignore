@@ -6,3 +6,5 @@ frontend/dist
 frontend/dist-client
 *.rdb
 .relais-test
+*.tsv
+*.tsv.gz

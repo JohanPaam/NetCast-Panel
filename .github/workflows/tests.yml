@@ -72,3 +72,6 @@ jobs:
       - name: Règles d'accès — base ASN de complément, migration, listes rechargées
         working-directory: backend
         run: node test/relais/access.mjs
+      - name: Règles d'accès — vraie requête sur chaque chemin, coupure d'un lecteur .ts en cours, base ip2asn
+        working-directory: backend
+        run: node test/relais/paths.mjs
