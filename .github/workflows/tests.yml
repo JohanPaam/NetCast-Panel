@@ -75,3 +75,6 @@ jobs:
       - name: Règles d'accès — vraie requête sur chaque chemin, coupure d'un lecteur .ts en cours, base ip2asn
         working-directory: backend
         run: node test/relais/paths.mjs
+      - name: Historique des connexions et comptes — mêmes résultats qu'avant, curseur, droits par compte
+        working-directory: backend
+        run: node test/relais/activity.mjs

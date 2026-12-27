@@ -1,5 +1,51 @@
 # Historique des versions — NetCast
 
+## [3.24.0] — 2026-12-27 — Historique des connexions rapide, revendeurs visibles dans « Admins & Resellers »
+
+**Ordre de mise à jour : le main seul.** Rien à faire sur les edges. Aucune modification de la base de données : ni migration, ni index à construire.
+
+### Connexions → Historique : plus de recherche qui tourne dans le vide
+**Cause.** L'historique compte plusieurs millions de lignes. Trois filtres obligeaient à relire toute la table à chaque recherche : l'adresse IP, le nom de la chaîne et la recherche par line partielle. Chaque page commençait en plus par un comptage des résultats. Et comme une recherche repart à chaque mot tapé, plusieurs lectures complètes tournaient en même temps : d'où les « Recherche trop longue (20 s) ».
+
+**Ce qui change à l'écran :**
+- **Les dernières 24 heures par défaut**, avec quatre raccourcis : **1 h, 24 h, 7 j, 30 j**. Les champs « Du » / « Au » restent disponibles pour une période précise ; ils prennent le pas sur les raccourcis.
+- **« plus de 100 résultats »** au lieu d'un nombre exact : le panel ne compte plus, il lit la page demandée. Le nombre exact s'affiche quand tout tient sur les pages déjà ouvertes.
+- **Pages suivante / précédente** : la page suivante reprend exactement où la précédente s'arrête, même si de nouvelles connexions arrivent entre-temps (aucune ligne en double, aucune ligne sautée). Il n'y a plus de « Page 3 / 87 ».
+- Un message clair quand il n'y a rien sur la période, avec le conseil d'élargir.
+
+**Les filtres donnent les mêmes résultats qu'avant** (line, chaîne ou film, IP entière ou début d'IP, opérateur, user-agent, type, dates) : vérifié ligne à ligne contre l'ancienne recherche. Seule nouveauté : sans période choisie, la recherche porte sur 24 h au lieu de tout l'historique — cliquez sur « 30 j » pour chercher plus loin.
+
+**Mesures** sur une base d'essai de 10 millions de connexions sur 30 jours (serveur de test à 2 cœurs, réglages PostgreSQL du main) :
+
+| Recherche | Avant | Après |
+|---|---|---|
+| Ouverture, sans filtre | 5 ms | 3 ms |
+| Line (nom entier) | 16 ms | 4 ms |
+| Line (début de nom, 100 lines) | 0,9 s | 5 ms |
+| Adresse IP entière | 3,7 s | 3 ms |
+| Début d'adresse IP | 1,9 s | 3 ms |
+| Nom d'une chaîne | 6,3 s | 6 ms |
+| Type (film, série) | 3 à 10 ms | 3 à 9 ms |
+| User-agent ou opérateur, 30 jours | 2 à 577 ms | 1 à 263 ms |
+| User-agent de 2 lettres qui n'existe pas, 30 jours | 8,7 s | 4,6 s |
+| Page 50 | 15 ms | 3 ms |
+
+Le seul cas encore lent est un user-agent ou un opérateur de **une ou deux lettres** qui n'existe nulle part : tapez au moins trois lettres, la recherche redevient immédiate.
+
+**Ce qui ne change pas :** l'enregistrement des connexions (aucun index ajouté, donc aucun ralentissement à l'écriture), la durée de conservation de l'historique, la limite de 20 secondes par recherche, et la règle « jamais plus d'un cœur pour l'historique » (pas de calcul en parallèle : il n'apportait rien dans les mesures).
+
+**Pour les intégrations (API) :** `GET /api/security/activity` accepte maintenant `range` (`1h`, `24h`, `7d`, `30d`, `all`) et `cursor` (la valeur `next` de la réponse précédente). Sans `from`, `to` ni `range`, la réponse couvre les dernières 24 h : ajoutez `range=all` pour retrouver l'ancien comportement. Le champ `total` n'est plus un comptage : c'est le nombre de lignes renvoyées ; `more` indique qu'il existe une suite. La recherche libre `q` reconnaît une adresse IP, sinon cherche un nom de line ou de chaîne.
+
+### Sécurité & accès → Admins & Resellers : les revendeurs y sont
+**Cause.** Cette page ne gardait que les comptes admin et superadmin. Un revendeur créé depuis cette page n'y apparaissait donc pas : il fallait aller dans « Utilisateurs » pour le voir.
+
+- La page affiche maintenant **superadmins, admins, revendeurs et sous-revendeurs**.
+- **Filtre par rôle** en tête de liste, avec le nombre de comptes de chaque rôle. Le même filtre est disponible dans « Utilisateurs ».
+- **Un compte créé apparaît tout de suite en première ligne**, même si un filtre ou une recherche était en cours (ils sont remis à zéro à la création).
+- Les droits ne changent pas : chacun ne voit que les comptes qu'il avait déjà le droit de voir (un revendeur : ses sous-revendeurs).
+
+À savoir : pour un admin, « Admins & Resellers » et « Gestion → Utilisateurs » affichent désormais la même liste. Le menu n'a pas été modifié.
+
 ## [3.23.0] — 2026-12-27 — Sécurité : troisième base ASN (ip2asn), simulation avant activation, user-agents autorisés en deux modes
 
 **Ordre de mise à jour : le main d'abord, puis chaque edge.** Le main prépare la base de données et distribue la nouvelle base aux edges ; un edge pas encore à jour continue avec les deux bases de la 3.22.0.

@@ -5,7 +5,7 @@ import { registerCrud } from '../lib/crud.js';
 import { asnOrder, ASN_SOURCES } from '../lib/geoip.js';
 import { one, many, query, tx } from '../db/pool.js';
 
-const ACTIVITY_MAX = 10000; // historique des connexions : compte et pagination bornés
+import { buildActivityQuery, resolveActivityIds, activityPage } from '../lib/activityQuery.js';
 import * as sm from '../services/streamManager.js';
 import { redis } from '../lib/redis.js';
 import { allSettings, setSetting, loadSettings, getSetting } from '../lib/settings.js';
@@ -212,35 +212,20 @@ export async function securityRoutes(app) {
   app.get('/audit', { preHandler: admin }, async (req) => many('SELECT a.*, u.username FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT $1', [Math.min(Number(req.query.limit) || 200, 1000)]));
   /** Historique des connexions avec filtres : line (username), stream_id / stream (nom), ip, isp, type, from, to (ISO), page/limit */
   app.get('/activity', { preHandler: admin }, async (req, reply) => {
-    const { line, stream_id, stream, ip, isp, type, from, to, q, page = 1, limit = 100, ua } = req.query;
-    const params = []; const where = [];
-    const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
-    if (line) add('l.username ILIKE ?', `%${line}%`);
-    if (stream_id) add('a.stream_id = ?', Number(stream_id));
-    if (stream) { params.push(`%${stream}%`); where.push(`(s.name ILIKE $${params.length} OR m.name ILIKE $${params.length})`); }
-    if (ip) add('host(a.ip) LIKE ?', `${ip}%`);
-    if (isp) add('a.isp ILIKE ?', `%${isp}%`);
-    if (ua) add('a.user_agent ILIKE ?', `%${ua}%`);
-    if (type) add('a.stream_type = ?', type);
-    if (from) add('a.started_at >= ?', new Date(from));
-    if (to) add('a.started_at <= ?', new Date(to));
-    if (q) { params.push(`%${q}%`); where.push(`(l.username ILIKE $${params.length} OR host(a.ip) LIKE $${params.length} OR s.name ILIKE $${params.length})`); }
-    const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
-    const lim = Math.min(Number(limit) || 100, 2000); const off = Math.min((Math.max(Number(page), 1) - 1) * lim, ACTIVITY_MAX);
-    // Table de plusieurs millions de lignes (3.8.1) : le compte s'arrête à ACTIVITY_MAX et ne joint que les tables utiles au filtre ;
-    // le tri par date suit l'index (arrêt dès la page remplie) ; 20 s maximum et pas de requête parallèle, pour ne jamais prendre le CPU des flux.
-    const jl = line || q ? 'JOIN lines l ON l.id=a.line_id' : '';
-    const js = stream || q ? `LEFT JOIN streams s ON s.id=a.stream_id AND a.stream_type='live' LEFT JOIN movies m ON m.id=a.stream_id AND a.stream_type='movie'` : '';
-    const joins = `FROM line_activity a JOIN lines l ON l.id=a.line_id LEFT JOIN streams s ON s.id=a.stream_id AND a.stream_type='live' LEFT JOIN movies m ON m.id=a.stream_id AND a.stream_type='movie'`;
+    // 3.24.0 — lib/activityQuery.js : 24 h par défaut, pas de comptage (« plus de N »), page suivante par curseur, line et chaîne résolues
+    // en identifiants avant de lire la table, adresse IP en plages lisibles par l'index. 20 s maximum et pas de requête parallèle :
+    // l'historique ne prend jamais plus d'un cœur aux flux.
     try {
       return await tx(async (c) => {
         await c.query(`SET LOCAL statement_timeout = 20000`); await c.query('SET LOCAL max_parallel_workers_per_gather = 0');
-        const total = (await c.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM line_activity a ${jl} ${js} ${w} LIMIT ${ACTIVITY_MAX + 1}) x`, params)).rows[0].n;
-        const rows = (await c.query(`SELECT a.*, host(a.ip) AS ip, l.username, l.owner_id, COALESCE(s.name, m.name) AS stream_name ${joins} ${w} ORDER BY a.started_at DESC LIMIT ${lim} OFFSET ${off}`, params)).rows;
-        return { rows, total: Math.min(total, ACTIVITY_MAX), more: total > ACTIVITY_MAX, page: Number(page), limit: lim };
+        const ids = await resolveActivityIds(req.query, (sql, p) => c.query(sql, p).then((r) => r.rows));
+        const b = buildActivityQuery(req.query, ids);
+        const page = b.empty ? { rows: [], more: false, next: null } : activityPage((await c.query(b.sql, b.params)).rows, b.limit);
+        // total : nombre de lignes lues jusqu'ici (les anciens appels de l'API lisaient ce champ) ; more = il y a une suite
+        return { ...page, total: (b.offset || 0) + page.rows.length, page: Number(req.query.page) || 1, limit: b.limit, range: b.period.range, from: b.period.from, to: b.period.to };
       });
     } catch (e) {
-      if (e.code === '57014') return reply.code(504).send({ error: 'Recherche trop longue (20 s) : réduisez la période (champs Du / Au) ou précisez le filtre' });
+      if (e.code === '57014') return reply.code(504).send({ error: 'Recherche trop longue (20 s) : réduisez la période ou précisez le filtre' });
       throw e;
     }
   });

@@ -17,24 +17,26 @@ import ReplaySettings from './Replay.jsx';
 
 // ---------------- Connexions ----------------
 export function Connections() {
-  const [conns, setConns] = useState([]); const [tab, setTab] = useState('live'); const [activity, setActivity] = useState({ rows: [], total: 0 });
-  const [hf, setHf] = useState({ line: '', stream: '', ip: '', isp: '', ua: '', type: '', from: '', to: '', page: 1 });
+  const [conns, setConns] = useState([]); const [tab, setTab] = useState('live'); const [activity, setActivity] = useState({ rows: [], total: 0, more: false, next: null }); const [cursors, setCursors] = useState([]); const quick = useRef(false);
+  // 3.24.0 — 24 h par défaut ; page suivante par curseur (cursors = les curseurs des pages déjà ouvertes)
+  const HF0 = { line: '', stream: '', ip: '', isp: '', ua: '', type: '', from: '', to: '', range: '24h' };
+  const [hf, setHf] = useState(HF0);
   const [lf, setLf] = useState({ q: '', type: '', server: '', container: '', country: '', line_kind: '', sort: 'newest' });
   const [now, setNow] = useState(Date.now()); const [lastLoad, setLastLoad] = useState(0); const histSeq = useRef(0); const [histBusy, setHistBusy] = useState(false);
   const toast = useToast();
   const load = () => get('/dashboard').then((d) => { setConns(d.connections); setLastLoad(Date.now()); }).catch(() => {});
   useEffect(() => { load(); const t = setInterval(load, 15000); const tick = setInterval(() => setNow(Date.now()), 1000); return () => { clearInterval(t); clearInterval(tick); }; }, []);
-  const loadHistory = () => { const qs = Object.entries({ ...hf, limit: 100 }).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}=${encodeURIComponent(k === 'from' || k === 'to' ? new Date(v).toISOString() : v)}`).join('&'); const n = ++histSeq.current; setHistBusy(true); get(`/security/activity?${qs}`).then((r) => { if (n === histSeq.current) setActivity(r); }).catch((e) => { if (n === histSeq.current) toast.error(e); }).finally(() => { if (n === histSeq.current) setHistBusy(false); }); };
+  const loadHistory = () => { const qs = Object.entries({ ...hf, range: hf.from || hf.to ? '' : hf.range, cursor: cursors[cursors.length - 1] || '', limit: 100 }).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}=${encodeURIComponent(k === 'from' || k === 'to' ? new Date(v).toISOString() : v)}`).join('&'); const n = ++histSeq.current; setHistBusy(true); get(`/security/activity?${qs}`).then((r) => { if (n === histSeq.current) setActivity(r); }).catch((e) => { if (n === histSeq.current) toast.error(e); }).finally(() => { if (n === histSeq.current) setHistBusy(false); }); };
   // 700 ms après la dernière touche (une recherche par mot, pas par lettre), et seulement quand l'onglet Historique est ouvert
-  useEffect(() => { if (tab !== 'history') return; const t = setTimeout(loadHistory, 700); return () => clearTimeout(t); }, [JSON.stringify(hf), tab]);
-  const hfSet = (k) => (e) => setHf({ ...hf, [k]: e.target.value, page: 1 });
+  useEffect(() => { if (tab !== 'history') return; const t = setTimeout(loadHistory, quick.current ? 0 : 700); quick.current = false; return () => clearTimeout(t); }, [JSON.stringify(hf), cursors.length, tab]);
+  const hfSet = (k) => (e) => { setCursors([]); setHf({ ...hf, [k]: e.target.value }); };
   const lfSet = (k) => (e) => setLf({ ...lf, [k]: e.target.value });
   const norm = (v) => String(v || '').toLowerCase();
   const shown = conns.filter((c) => (!lf.type || c.type === lf.type) && (!lf.server || String(c.server_id) === lf.server) && (!lf.container || c.container === lf.container) && (!lf.country || c.country === lf.country) && (!lf.line_kind || (lf.line_kind === 'restreamer') === !!c.is_restreamer)
     && (!lf.q || [c.username, c.stream_name, c.ip, c.isp, c.ua].some((v) => norm(v).includes(norm(lf.q)))))
     .sort((a, b) => lf.sort === 'line' ? norm(a.username).localeCompare(norm(b.username)) : lf.sort === 'content' ? norm(a.stream_name).localeCompare(norm(b.stream_name)) : lf.sort === 'server' ? Number(a.server_id) - Number(b.server_id) : lf.sort === 'ip' ? norm(a.ip).localeCompare(norm(b.ip)) : lf.sort === 'oldest' ? Number(a.started) - Number(b.started) : Number(b.started) - Number(a.started));
   const uniq = (k) => [...new Set(conns.map((c) => c[k]).filter(Boolean))].sort();
-  const pages = Math.max(1, Math.ceil(activity.total / 100));
+  const seen = cursors.length * 100 + activity.rows.length;
   const flag = (cc) => cc && /^[A-Z]{2}$/i.test(cc) ? String.fromCodePoint(...[...cc.toUpperCase()].map((ch) => 0x1F1E6 + ch.charCodeAt(0) - 65)) : '';
   const hms = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60; return h ? `${h} h ${String(m).padStart(2, '0')} min ${String(sec).padStart(2, '0')} s` : m ? `${m} min ${String(sec).padStart(2, '0')} s` : `${sec} s`; };
   const typeLabel = { live: [t('Live'), 'bg-emerald-500/15 text-emerald-300'], movie: [t('Film'), 'bg-sky-500/15 text-sky-300'], series: [t('Série'), 'bg-violet-500/15 text-violet-300'], timeshift: [t('Catch-up'), 'bg-amber-500/15 text-amber-300'] };
@@ -74,11 +76,15 @@ export function Connections() {
         <Input placeholder={t('Line (username)')} value={hf.line} onChange={hfSet('line')} /><Input placeholder={t('Chaîne / film')} value={hf.stream} onChange={hfSet('stream')} /><Input placeholder={t('IP (préfixe)')} value={hf.ip} onChange={hfSet('ip')} /><Input placeholder="ISP" value={hf.isp} onChange={hfSet('isp')} /><Input placeholder={t('User-agent (contient)')} value={hf.ua} onChange={hfSet('ua')} aria-label={t('User-agent')} />
         <Select value={hf.type} onChange={hfSet('type')} placeholder={t('Tous types')} options={[{ value: 'live', label: t('Live') }, { value: 'movie', label: t('Film') }, { value: 'series', label: t('Série') }, { value: 'timeshift', label: t('Catch-up') }]} />
         <Input type="datetime-local" value={hf.from} onChange={hfSet('from')} title={t('Du')} /><Input type="datetime-local" value={hf.to} onChange={hfSet('to')} title="Au" />
-        <div className="sm:col-span-4 lg:col-span-8 flex items-center gap-2 text-slate-400"><span>{histBusy ? t('recherche…') : `${activity.more ? t('plus de') + ' ' : ''}${activity.total} ${t('résultat(s)')}`}</span><button className="btn-secondary !py-0.5 !px-2" disabled={hf.page <= 1} onClick={() => setHf({ ...hf, page: hf.page - 1 })}>‹</button><span>{t('Page')} {hf.page} / {pages}</span><button className="btn-secondary !py-0.5 !px-2" disabled={hf.page >= pages} onClick={() => setHf({ ...hf, page: hf.page + 1 })}>›</button><button className="text-accent hover:underline ml-auto" onClick={() => setHf({ line: '', stream: '', ip: '', isp: '', ua: '', type: '', from: '', to: '', page: 1 })}>{t('Réinitialiser')}</button></div>
+        <div className="sm:col-span-4 lg:col-span-8 flex flex-wrap items-center gap-2 text-slate-400">
+          <span className="flex gap-1" role="group" aria-label={t('Période')}>{[['1h', t('1 h')], ['24h', t('24 h')], ['7d', t('7 j')], ['30d', t('30 j')]].map(([v, l]) => { const on = !hf.from && !hf.to && hf.range === v; return <button key={v} className={`${on ? 'btn-primary' : 'btn-secondary'} !py-0.5 !px-2`} aria-pressed={on} onClick={() => { quick.current = true; setCursors([]); setHf({ ...hf, range: v, from: '', to: '' }); }}>{l}</button>; })}</span>
+          <span>{histBusy ? t('recherche…') : `${activity.more ? t('plus de') + ' ' : ''}${seen} ${t('résultat(s)')}`}</span>
+          <button className="btn-secondary !py-0.5 !px-2" aria-label={t('Page précédente')} disabled={!cursors.length} onClick={() => { quick.current = true; setCursors(cursors.slice(0, -1)); }}>‹</button><span>{t('Page')} {cursors.length + 1}</span><button className="btn-secondary !py-0.5 !px-2" aria-label={t('Page suivante')} disabled={!activity.next || histBusy} onClick={() => { quick.current = true; setCursors([...cursors, activity.next]); }}>›</button>
+          <button className="text-accent hover:underline ml-auto" onClick={() => { setCursors([]); setHf(HF0); }}>{t('Réinitialiser')}</button></div>
       </div>
       <table className="w-full min-w-[800px] text-sm"><thead><tr><th className="th">{t('Début')}</th><th className="th">{t('Line')}</th><th className="th">{t('Contenu')}</th><th className="th">{t('Origine')}</th><th className="th">{t('Appareil')}</th><th className="th text-right">{t('Durée')}</th></tr></thead>
         <tbody>{activity.rows.map((a) => <tr key={a.id} className="hover:bg-bg-3/60"><td className="td text-xs whitespace-nowrap">{fmtDate(a.started_at)}</td><td className="td font-medium">{a.username}</td><td className="td">{a.stream_name || `${a.stream_type} #${a.stream_id}`}</td><td className="td font-mono text-xs">{flag(a.country)} {a.ip}<div className="text-[11px] text-slate-500 font-sans">{a.asn > 0 ? `AS${a.asn} · ` : ''}{a.isp || ''}{a.asn === 0 && <Badge color="yellow">{t('ASN inconnu')}</Badge>}</div></td><td className="td text-xs" title={a.user_agent || ''}>{agent(a.user_agent)}</td><td className="td text-right font-mono text-xs whitespace-nowrap">{a.ended_at ? hms(new Date(a.ended_at) - new Date(a.started_at)) : <Badge color="green" dot>en cours</Badge>}</td></tr>)}</tbody></table>
-      {!activity.rows.length && <Empty />}
+      {!activity.rows.length && !histBusy && <Empty text={hf.from || hf.to || hf.range === '30d' ? t('Aucune connexion sur cette période') : t('Aucune connexion sur cette période — élargissez avec 7 j ou 30 j')} />}
     </div>}
   </div>;
 }

@@ -3,15 +3,17 @@ import { useEffect, useState } from 'react';
 import { Plus, Pencil, Trash2, Coins, History } from 'lucide-react';
 import { get, post, put, del, fmtDate } from '../lib/api.js';
 import { useAuth, ROLE_LEVEL } from '../lib/auth.jsx';
+import { roleCounts, byRole } from '../lib/userRoles.js';
 import { Modal, Field, Input, Select, Badge, StatusBadge, PageHeader, useToast, useConfirm, Empty, Textarea, MultiSelect, Toggle } from '../components/ui.jsx';
 
-// staff : page « Admins & Resellers » du menu Sécurité = les comptes admin et superadmin seulement
+// staff : page « Admins & Resellers » du menu Sécurité. 3.24.0 — elle ne gardait que les admins et superadmins : un revendeur
+// créé là n'y apparaissait pas. Elle montre maintenant tous les comptes que le serveur renvoie, avec un filtre par rôle.
 export default function Users({ staff = false }) {
   const { user, hasRole, refreshMe } = useAuth();
   const [bouquets, setBouquets] = useState([]); const [servers, setServers] = useState([]);
   useEffect(() => { if (hasRole('admin')) { get('/bouquets/available/list').then(setBouquets).catch(() => {}); get('/servers?limit=100').then((r) => setServers(r.rows)).catch(() => {}); } }, []);
   const [groups, setGroups] = useState([]); useEffect(() => { if (hasRole('admin')) get('/users/groups').then(setGroups).catch(() => {}); }, []);
-  const [all, setRows] = useState([]); const rows = staff ? all.filter((r) => ROLE_LEVEL[r.role] >= ROLE_LEVEL.admin) : all; const [q, setQ] = useState(''); const [edit, setEdit] = useState(null); const [credit, setCredit] = useState(null); const [hist, setHist] = useState(null);
+  const [all, setRows] = useState([]); const [role, setRole] = useState(''); const rows = byRole(all, role); const counts = roleCounts(all); const [q, setQ] = useState(''); const [edit, setEdit] = useState(null); const [credit, setCredit] = useState(null); const [hist, setHist] = useState(null);
   const toast = useToast(); const [confirm, confirmDialog] = useConfirm();
   const load = () => get(`/users${q ? `?q=${encodeURIComponent(q)}` : ''}`).then(setRows).catch((e) => toast.error(e));
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q]);
@@ -20,14 +22,16 @@ export default function Users({ staff = false }) {
     try {
       const b = { ...edit, allowed_ips: typeof edit.allowed_ips === 'string' ? edit.allowed_ips.split(/[\n,]/).map((x) => x.trim()).filter(Boolean) : edit.allowed_ips };
       if (edit.id) { if (!b.password) delete b.password; await put(`/users/${edit.id}`, b); } else await post('/users', b);
-      setEdit(null); load(); refreshMe(); toast.success(t('Enregistré'));
+      // compte créé : visible tout de suite en tête de liste (le plus récent d'abord), quels que soient le filtre et la recherche en cours
+      const created = !edit.id; setEdit(null); if (created) setRole(''); if (created && q) setQ(''); else load(); refreshMe(); toast.success(t('Enregistré'));
     } catch (e) { toast.error(e); }
   };
   const addCredits = async () => { try { await post(`/users/${credit.id}/credits`, { amount: Number(credit.amount), reason: credit.reason }); setCredit(null); load(); refreshMe(); toast.success(t('Crédits mis à jour')); } catch (e) { toast.error(e); } };
   return <div>
-    <PageHeader title={staff ? t('Admins & Resellers') : t('Utilisateurs')} sub={staff ? t('Comptes administrateurs du panel : groupe, droits, double authentification') : t('Admins, revendeurs et sous-revendeurs — hiérarchie et crédits')}><button className="btn-primary" onClick={() => setEdit({ username: '', password: '', role: roles[roles.length - 1], credits: 0, email: '', notes: '', allowed_ips: '' })}><Plus size={16} />{t('Nouvel utilisateur')}</button></PageHeader>
+    <PageHeader title={staff ? t('Admins & Resellers') : t('Utilisateurs')} sub={staff ? t('Superadmins, admins, revendeurs et sous-revendeurs : groupe, droits, double authentification') : t('Admins, revendeurs et sous-revendeurs — hiérarchie et crédits')}><button className="btn-primary" onClick={() => setEdit({ username: '', password: '', role: roles[roles.length - 1], credits: 0, email: '', notes: '', allowed_ips: '' })}><Plus size={16} />{t('Nouvel utilisateur')}</button></PageHeader>
     <div className="card overflow-hidden">
-      <div className="p-3 border-b border-line"><Input placeholder={t('Rechercher…')} value={q} onChange={(e) => setQ(e.target.value)} className="max-w-sm" /></div>
+      <div className="p-3 border-b border-line flex flex-wrap items-center gap-2"><Input placeholder={t('Rechercher…')} value={q} onChange={(e) => setQ(e.target.value)} className="max-w-sm" />
+        <span className="flex flex-wrap gap-1 text-xs" role="group" aria-label={t('Filtrer par rôle')}>{[{ role: '', n: all.length }, ...counts].map((c) => <button key={c.role} className={`${role === c.role ? 'btn-primary' : 'btn-secondary'} !py-1 !px-2`} aria-pressed={role === c.role} onClick={() => setRole(c.role)}>{{ '': t('Tous'), superadmin: t('Superadmins'), admin: t('Admins'), reseller: t('Revendeurs'), subreseller: t('Sous-revendeurs') }[c.role]} <span className="opacity-70">{c.n}</span></button>)}</span></div>
       <div className="overflow-x-auto"><table className="w-full min-w-[800px]"><thead><tr><th className="th">{t('Utilisateur')}</th><th className="th">{t('Rôle')}</th><th className="th">{t('Parent')}</th><th className="th">{t('Crédits')}</th><th className="th">{t('Lines')}</th><th className="th">{t('Statut')}</th><th className="th">{t('Dernière connexion')}</th><th className="th text-right">{t('Actions')}</th></tr></thead>
         <tbody>{rows.map((r) => <tr key={r.id} className="hover:bg-bg-3/60">
           <td className="td"><div className="font-medium">{r.username}{r.totp_enabled && <Badge color="green">2FA</Badge>}{r.totp_required && !r.totp_enabled && <Badge color="yellow">2FA requise</Badge>}</div><div className="text-xs text-slate-500">{r.email || ''}</div></td>
