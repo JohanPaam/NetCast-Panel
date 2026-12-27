@@ -8,7 +8,8 @@ import { redis } from '../lib/redis.js';
 import { allSettings, setSetting, loadSettings, getSetting } from '../lib/settings.js';
 import { allConnectionsCount, allConnections } from '../services/lineAuth.js';
 import { onlineServers } from '../services/loadBalancer.js';
-import { refreshSecurityLists, securityLists, refreshServerIps } from '../plugins/security.js';
+import { refreshSecurityLists, securityLists, refreshServerIps, securityChanged } from '../plugins/security.js';
+import { normIspPattern, normAllowValue, cleanUaRule, geoProblems } from '../lib/accessRules.js';
 import { audit } from '../lib/logger.js';
 import { ROLE_LEVEL } from '../plugins/auth.js';
 import { config } from '../config.js';
@@ -69,22 +70,36 @@ export async function securityRoutes(app) {
     const { geoipStatus, lookupIp } = await import('../lib/geoip.js');
     const st = geoipStatus();
     const ip = String(req.query.ip || '').trim();
-    return { ...st, test: ip ? { ip, ...lookupIp(ip) } : null };
+    // 3.22.0 — état des bases de CHAQUE serveur (publié par chacun) : une base absente ou ancienne sur un edge est visible ici
+    const servers = await many('SELECT id, name, type FROM servers WHERE enabled = true ORDER BY type DESC, id');
+    const raw = servers.length ? await redis.mget(servers.map((s) => `server:${s.id}:geo`)) : [];
+    const list = servers.map((s, i) => { let g = null; try { g = raw[i] ? JSON.parse(raw[i]) : null; } catch {} if (s.id === config.serverId) g = { ...st, at: Date.now(), version: config.version }; return { id: s.id, name: s.name, type: s.type, status: g, problems: geoProblems(g) }; });
+    return { ...st, asn: !!st.asn, country: !!st.country, sources: st, problems: geoProblems(st), servers: list, test: ip ? { ip, ...lookupIp(ip) } : null };
   });
+  /** 3.22.0 — « Tester une IP » : pays, ASN, opérateur, base utilisée, puis verdict et règle appliquée, sur le serveur choisi (main ou edge) */
+  app.post('/ip-test', { preHandler: admin, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const b = req.body || {}; const sid = Number(b.server_id || config.serverId);
+    const ip = String(b.ip || '').trim(); const line = String(b.line || '').trim().slice(0, 255);
+    if (!(await import('node:net')).default.isIP(ip.replace(/^::ffff:/i, ''))) return reply.code(400).send({ error: 'Adresse IP invalide' });
+    if (sid === config.serverId) { const { ipTest } = await import('../services/ipTest.js'); return ipTest({ ip, line }); }
+    if (!(await one('SELECT 1 FROM servers WHERE id=$1', [sid]))) return reply.code(404).send({ error: 'Serveur introuvable' });
+    const nonce = Math.random().toString(36).slice(2, 10);
+    await redis.publish(`server:${sid}:cmd`, JSON.stringify({ cmd: 'ip-test', nonce, ip, line }));
+    for (let i = 0; i < 30; i++) { const raw = await redis.get(`server:${sid}:iptest:${nonce}`); if (raw) { await redis.del(`server:${sid}:iptest:${nonce}`); return JSON.parse(raw); } await new Promise((r) => setTimeout(r, 200)); }
+    return reply.code(504).send({ error: `Le serveur ${sid} n'a pas répondu (hors ligne, ou pas encore en version 3.22.0)` });
+  });
+
   /** Mise à jour des bases intégrées (npm update des paquets DB-IP Lite) puis rechargement dans tous les processus */
   app.post('/geoip/update', { preHandler: app.requireRole('superadmin') }, async () => {
-    const { runHelper } = await import('../services/serverService.js');
-    if (!(await redis.set('geoip:update:lock', '1', 'EX', 900, 'NX'))) return { ok: false, output: 'Une mise à jour GeoIP est déjà en cours' };
-    try {
-      const r = await runHelper(null, ['geoip-update'], { timeoutMs: 180000 });
-      if (r.code === 0) { await redis.set('geoip:last_update', String(Date.now())); await redis.publish('geoip:updated', '1').catch(() => {}); }
-      return { ok: r.code === 0, output: (r.stdout + '\n' + r.stderr).trim() };
-    } finally { await redis.del('geoip:update:lock').catch(() => {}); }
+    // 3.22.0 — chaque serveur met à jour SES bases : le main ici, les edges par commande (leur état se met à jour dans la liste en 1 à 3 minutes)
+    const { updateGeoHere } = await import('../services/geoUpdate.js');
+    for (const s of await many(`SELECT id FROM servers WHERE enabled = true AND id <> $1`, [config.serverId])) await redis.publish(`server:${s.id}:cmd`, JSON.stringify({ cmd: 'geoip-update' })).catch(() => {});
+    return updateGeoHere();
   });
-  await app.register(async (s) => registerCrud(s, { table: 'blocked_ips', fields: ['ip', 'reason', 'expires_at'], search: ['ip', 'reason'], onChange: () => refreshSecurityLists(true) }), { prefix: '/blocked-ips' });
-  await app.register(async (s) => registerCrud(s, { table: 'admin_ip_whitelist', fields: ['ip', 'label'], search: ['ip', 'label'], role: 'superadmin', onChange: () => refreshSecurityLists(true) }), { prefix: '/whitelist' });
-  await app.register(async (s) => registerCrud(s, { table: 'blocked_isps', fields: ['pattern', 'reason', 'scope'], search: ['pattern'], onChange: () => refreshSecurityLists(true) }), { prefix: '/blocked-isps' });
-  await app.register(async (s) => registerCrud(s, { table: 'access_allowlist', fields: ['value', 'label'], search: ['value', 'label'], onChange: () => refreshSecurityLists(true) }), { prefix: '/allowlist' });
+  await app.register(async (s) => registerCrud(s, { table: 'blocked_ips', fields: ['ip', 'reason', 'expires_at'], search: ['ip', 'reason'], onChange: securityChanged }), { prefix: '/blocked-ips' });
+  await app.register(async (s) => registerCrud(s, { table: 'admin_ip_whitelist', fields: ['ip', 'label'], search: ['ip', 'label'], role: 'superadmin', onChange: securityChanged }), { prefix: '/whitelist' });
+  await app.register(async (s) => registerCrud(s, { table: 'blocked_isps', fields: ['pattern', 'reason', 'scope'], beforeCreate: (b) => (b?.pattern === undefined ? b : { ...b, pattern: normIspPattern(b.pattern) }), beforeUpdate: (b) => (b?.pattern === undefined ? b : { ...b, pattern: normIspPattern(b.pattern) }), search: ['pattern'], onChange: securityChanged }), { prefix: '/blocked-isps' });
+  await app.register(async (s) => registerCrud(s, { table: 'access_allowlist', fields: ['value', 'label'], beforeCreate: (b) => (b?.value === undefined ? b : { ...b, value: normAllowValue(b.value) }), beforeUpdate: (b) => (b?.value === undefined ? b : { ...b, value: normAllowValue(b.value) }), search: ['value', 'label'], onChange: securityChanged }), { prefix: '/allowlist' });
   /** Listes d'ASN datacenters / VPN (téléchargées, sinon liste intégrée) + ASN ajoutés dans « ISP / VPN bloqués » ; ?q= filtre par numéro ou nom */
   app.get('/datacenter-asn', { preHandler: admin }, async (req) => {
     const { asnListsInfo } = await import('../lib/geoip.js'); const { ASN_LIST_URLS, ASN_LIST_DAYS } = await import('../services/asnLists.js');
@@ -118,7 +133,7 @@ export async function securityRoutes(app) {
     const { updateAsnLists } = await import('../services/asnLists.js');
     try { const r = await updateAsnLists(); await audit(req, 'security.asn_lists_update', 'settings', null, r); return r; } catch (e) { return reply.code(502).send({ error: `Téléchargement impossible : ${e.message}` }); }
   });
-  await app.register(async (s) => registerCrud(s, { table: 'blocked_user_agents', fields: ['pattern'], search: ['pattern'], onChange: () => refreshSecurityLists(true) }), { prefix: '/blocked-uas' });
+  await app.register(async (s) => registerCrud(s, { table: 'blocked_user_agents', fields: ['pattern', 'mode'], beforeCreate: (b) => ({ ...b, ...(b?.pattern !== undefined ? { pattern: cleanUaRule(b).pattern } : {}), ...(b?.mode !== undefined ? { mode: cleanUaRule(b).mode } : {}) }), beforeUpdate: (b) => ({ ...b, ...(b?.pattern !== undefined ? { pattern: cleanUaRule(b).pattern } : {}), ...(b?.mode !== undefined ? { mode: cleanUaRule(b).mode } : {}) }), search: ['pattern'], onChange: securityChanged }), { prefix: '/blocked-uas' });
 
   /** Détection de restream : lines dont l'activité des dernières heures est suspecte (note 0-100 + raisons). ?hours=1..168 &min= &restreamers=1 */
   app.get('/restream', { preHandler: admin }, async (req) => {

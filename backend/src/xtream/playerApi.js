@@ -8,7 +8,7 @@ import { lineStats } from '../services/watchStats.js';
 const countLaunches = () => getSetting('vod_count_launches', true) !== false; // direct source servi via le panel (302) pour compter les lancements
 import { redis, cacheGet } from '../lib/redis.js';
 import { getSetting } from '../lib/settings.js';
-import { findLine, resolveOutput, lineStatus, lineContent, activeCount, lineAuthFailed, checkLineAccess } from '../services/lineAuth.js';
+import { findLine, resolveOutput, lineStatus, lineContent, activeCount, lineAuthFailed, checkLineAccess, globalBlock } from '../services/lineAuth.js';
 import { config } from '../config.js';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -227,6 +227,8 @@ export default async function playerApiRoutes(app) {
       return reply.code(401).send({ user_info: { auth: 0, status: 'Invalid' }, server_info: serverInfo(req) });
     }
     const access = await checkLineAccess(line, req);
+    // 3.22.0 — ISP / ASN bloqué : plus aucune réponse de l'API (avant : seule la lecture était refusée, les listes restaient servies)
+    if (!access.ok && access.reason === 'ISP blocked') return reply.code(403).send({ user_info: { auth: 0, status: 'Blocked', message: access.reason } });
     const action = q.action || '';
     if (!action) {
       const ui = await userInfo(line, req);
@@ -296,6 +298,7 @@ export default async function playerApiRoutes(app) {
     if (q.action) return handler(req, reply);
     const line = await findLine(q.username, q.password);
     if (!line) { await lineAuthFailed(req, q.username); return reply.code(401).send({ user_info: { auth: 0, status: 'Invalid' }, server_info: serverInfo(req) }); }
+    { const gb = globalBlock(req); if (!gb.ok) return reply.code(403).send({ user_info: { auth: 0, status: 'Blocked', message: gb.reason } }); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     const ui = await userInfo(line, req);
     const live = await liveStreams(line); const vod = await vodStreams(line);
     const available_channels = {};
@@ -319,6 +322,7 @@ export default async function playerApiRoutes(app) {
     const line = await findLine(q.username, q.password);
     if (!line) { await lineAuthFailed(req, q.username); return reply.code(401).send('Unauthorized'); }
     if (lineStatus(line) !== 'Active') return reply.code(403).send('#EXTM3U\n# ' + lineStatus(line));
+    { const gb = globalBlock(req); if (!gb.ok) return reply.code(403).send('#EXTM3U\n# ' + gb.reason); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     let output = ['ts', 'm3u8', 'hls'].includes(q.output) ? (q.output === 'hls' ? 'm3u8' : q.output) : (line.allowed_outputs?.[0] || 'ts');
     output = resolveOutput(line, output) || output; // format demandé non autorisé sur la line : la playlist donne les liens du format autorisé
     if (line.is_restreamer && getSetting('restreamer_force_ts', true) !== false) output = 'ts'; // restreamers : liens .ts imposés
@@ -372,6 +376,7 @@ export default async function playerApiRoutes(app) {
     const line = await findLine(q.username, q.password);
     if (!line) { await lineAuthFailed(req, q.username); return reply.code(401).send('Unauthorized'); }
     if (lineStatus(line) !== 'Active') return reply.code(403).send('Forbidden'); // 3.14.2 : line expirée, désactivée ou bannie = plus d'EPG
+    { const gb = globalBlock(req); if (!gb.ok) return reply.code(403).send('Forbidden'); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     const allowed = new Set((await lineContent(line)).streams);
     const streams = (await catalog.streams()).filter((s) => allowed.has(s.id) && s.epg_channel_id);
     const channelIds = [...new Set(streams.map((s) => s.epg_channel_id))];

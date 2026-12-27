@@ -59,25 +59,7 @@ export function startCron() {
   setInterval(() => { const every = (Number(getSetting('watch_urls_minutes', 30)) || 30) * 60000; if (Date.now() - lastWatchUrl >= every) { lastWatchUrl = Date.now(); import('./watchUrls.js').then((m) => m.scanAllWatchUrls()).catch(() => {}); } }, 60_000).unref();
   setInterval(everyMinute, 60_000).unref();
   setInterval(daily, 24 * 3600 * 1000).unref();
-  // bases GeoIP intégrées : mise à jour mensuelle (npm) puis rechargement de tous les processus.
-  // Vérification toutes les 6 h avec horodatage en Redis — JAMAIS un timer de 30 jours : au-delà de ~24,8 jours Node ramène
-  // le délai à 1 ms (TimeoutOverflowWarning) et le job tournait en boucle (2.2.0 : des centaines de npm/s, panel à genoux).
-  const geoipCheck = async () => {
-    try {
-      const { redis } = await import('../lib/redis.js');
-      const last = Number(await redis.get('geoip:last_update')) || 0;
-      if (!last) { await redis.set('geoip:last_update', String(Date.now())); return; } // bases fraîchement livrées par la mise à jour du panel
-      if (Date.now() - last < 30 * 24 * 3600 * 1000) return;
-      if (!(await redis.set('geoip:update:lock', '1', 'EX', 900, 'NX'))) return; // un seul processus, une fois
-      await redis.set('geoip:last_update', String(Date.now())); // même en cas d'échec : on réessaie dans 30 jours, pas en boucle
-      const { runHelper } = await import('./serverService.js');
-      const r = await runHelper(null, ['geoip-update'], { timeoutMs: 180000 });
-      if (r.code === 0) { await redis.publish('geoip:updated', '1'); sysLog('system', `GeoIP mis à jour : ${r.stdout.trim().split('\n').pop()}`); }
-      else sysLog('system', `Mise à jour GeoIP échouée (code ${r.code}) : ${(r.stderr || r.stdout).trim().slice(-200)}`, { level: 'warn' });
-    } catch {}
-  };
-  setTimeout(geoipCheck, 10 * 60_000).unref();
-  setInterval(geoipCheck, 6 * 3600 * 1000).unref();
+  // bases pays / ASN : tenues à jour sur chaque serveur par services/geoUpdate.js (3.22.0)
   setTimeout(() => sendExpiryReminders().catch(() => {}), 5 * 60_000).unref();
   setInterval(() => sendExpiryReminders().catch(() => {}), 6 * 3600 * 1000).unref();
   setTimeout(daily, 120_000);

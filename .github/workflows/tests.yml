@@ -69,3 +69,6 @@ jobs:
       - name: Espace client — reprise de lecture et rappels sur une vraie base
         working-directory: backend
         run: node test/relais/client.mjs
+      - name: Règles d'accès — base ASN de complément, migration, listes rechargées
+        working-directory: backend
+        run: node test/relais/access.mjs

@@ -8,6 +8,7 @@ import { get, post, put, del, api, fmtDate, fmtDuration, fmtBytes, getAccess } f
 import { THEMES, applyTheme, themeLayout, setMenuLayout } from '../lib/theme.js';
 import { FFMPEG_DEFAULTS, buildFfmpegArgs } from '../lib/ffmpegArgs.js';
 import { useAuth } from '../lib/auth.jsx';
+import { uaRuleMatches } from '../lib/uaMatch.js';
 import { useRealtime } from '../lib/ws.js';
 import { Modal, Field, Input, Select, Toggle, Badge, PageHeader, useToast, useConfirm, Tabs, Empty, Textarea, Copyable, Spinner } from '../components/ui.jsx';
 import { CreditHistory } from './Users.jsx';
@@ -75,27 +76,66 @@ export function Connections() {
         <div className="sm:col-span-4 lg:col-span-8 flex items-center gap-2 text-slate-400"><span>{histBusy ? t('recherche…') : `${activity.more ? t('plus de') + ' ' : ''}${activity.total} ${t('résultat(s)')}`}</span><button className="btn-secondary !py-0.5 !px-2" disabled={hf.page <= 1} onClick={() => setHf({ ...hf, page: hf.page - 1 })}>‹</button><span>{t('Page')} {hf.page} / {pages}</span><button className="btn-secondary !py-0.5 !px-2" disabled={hf.page >= pages} onClick={() => setHf({ ...hf, page: hf.page + 1 })}>›</button><button className="text-accent hover:underline ml-auto" onClick={() => setHf({ line: '', stream: '', ip: '', isp: '', ua: '', type: '', from: '', to: '', page: 1 })}>{t('Réinitialiser')}</button></div>
       </div>
       <table className="w-full min-w-[800px] text-sm"><thead><tr><th className="th">{t('Début')}</th><th className="th">{t('Line')}</th><th className="th">{t('Contenu')}</th><th className="th">{t('Origine')}</th><th className="th">{t('Appareil')}</th><th className="th text-right">{t('Durée')}</th></tr></thead>
-        <tbody>{activity.rows.map((a) => <tr key={a.id} className="hover:bg-bg-3/60"><td className="td text-xs whitespace-nowrap">{fmtDate(a.started_at)}</td><td className="td font-medium">{a.username}</td><td className="td">{a.stream_name || `${a.stream_type} #${a.stream_id}`}</td><td className="td font-mono text-xs">{flag(a.country)} {a.ip}<div className="text-[11px] text-slate-500 font-sans">{a.isp || ''}</div></td><td className="td text-xs" title={a.user_agent || ''}>{agent(a.user_agent)}</td><td className="td text-right font-mono text-xs whitespace-nowrap">{a.ended_at ? hms(new Date(a.ended_at) - new Date(a.started_at)) : <Badge color="green" dot>en cours</Badge>}</td></tr>)}</tbody></table>
+        <tbody>{activity.rows.map((a) => <tr key={a.id} className="hover:bg-bg-3/60"><td className="td text-xs whitespace-nowrap">{fmtDate(a.started_at)}</td><td className="td font-medium">{a.username}</td><td className="td">{a.stream_name || `${a.stream_type} #${a.stream_id}`}</td><td className="td font-mono text-xs">{flag(a.country)} {a.ip}<div className="text-[11px] text-slate-500 font-sans">{a.asn > 0 ? `AS${a.asn} · ` : ''}{a.isp || ''}{a.asn === 0 && <Badge color="yellow">{t('ASN inconnu')}</Badge>}</div></td><td className="td text-xs" title={a.user_agent || ''}>{agent(a.user_agent)}</td><td className="td text-right font-mono text-xs whitespace-nowrap">{a.ended_at ? hms(new Date(a.ended_at) - new Date(a.started_at)) : <Badge color="green" dot>en cours</Badge>}</td></tr>)}</tbody></table>
       {!activity.rows.length && <Empty />}
     </div>}
   </div>;
 }
 
 // ---------------- Sécurité ----------------
-/** GeoIP intégré (DB-IP Lite via npm, aucune clé) : état, test d'une IP, mise à jour */
+/** Essai en direct des user-agents bloqués (3.22.0) : on tape un user-agent, on voit quelles règles le bloqueraient */
+function UaTry({ rules, single = false }) {
+  const [ua, setUa] = useState('');
+  const hits = ua.trim() ? rules.filter((r) => uaRuleMatches(r, ua)) : [];
+  return <div className={single ? 'mt-1' : 'card p-3 mb-3'}>
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <Input className="!w-full sm:!w-80" placeholder={t('Essai : tapez un user-agent (ex. VLC/3.0.20)')} value={ua} onChange={(e) => setUa(e.target.value)} aria-label={t('User-agent à essayer')} />
+      {ua.trim() && (hits.length
+        ? <span className="text-red-300" role="status">{single ? t('Cette règle le bloquerait.') : <>{t('Bloqué par :')} {hits.map((r) => <Badge key={r.id ?? r.pattern} color="red">{r.pattern} · {r.mode === 'exact' ? t('exactement') : t('contient')}</Badge>)}</>}</span>
+        : <span className="text-emerald-300" role="status">{single ? t('Cette règle ne le bloquerait pas.') : t('Aucune règle ne le bloque.')}</span>)}
+    </div>
+  </div>;
+}
+
+/** Bases pays / ASN de chaque serveur, mise à jour, et outil « Tester une IP » (3.22.0) */
 function GeoIpCard() {
-  const [st, setSt] = useState(null); const [ip, setIp] = useState(''); const [busy, setBusy] = useState(false); const toast = useToast();
-  const load = (q = '') => get(`/security/geoip${q ? `?ip=${encodeURIComponent(q)}` : ''}`).then(setSt).catch(() => {});
+  const [st, setSt] = useState(null); const [busy, setBusy] = useState(false); const toast = useToast();
+  const [f, setF] = useState({ ip: '', line: '', server_id: '' }); const [res, setRes] = useState(null); const [testing, setTesting] = useState(false);
+  const load = () => get('/security/geoip').then(setSt).catch(() => {});
   useEffect(() => { load(); }, []);
   const flag = (cc) => cc && /^[A-Z]{2}$/i.test(cc) ? String.fromCodePoint(...[...cc.toUpperCase()].map((ch) => 0x1F1E6 + ch.charCodeAt(0) - 65)) : '';
-  return <div className="card p-4 text-xs text-slate-400 space-y-2">
-    <div className="flex items-center gap-2"><p className="font-medium text-slate-200">{t('GeoIP (pays, ISP, VPN / hébergeurs)')}</p>{st && <Badge color={st.country && st.asn ? 'green' : 'red'}>{st.country && st.asn ? 'actif' : 'incomplet'}</Badge>}</div>
-    {st && <div>{t('Bases : pays =')} <b>{st.country ? st.country : 'absente'}</b>, ASN/ISP = <b>{st.asn ? st.asn : 'absente'}</b>{st.date ? <> {t('· données du')} {st.date}</> : null}. Intégrées au panel (DB-IP Lite), aucune clé ni API : mises à jour à chaque mise à jour du panel et tous les mois. Des bases MaxMind GeoLite2 déposées dans <code>/var/lib/iptv-panel/geoip/</code> sont prioritaires.</div>}
-    <div className="flex flex-wrap items-center gap-2">
-      <Input className="!w-56" placeholder={t('Tester une IP (ex. 90.12.34.10)')} value={ip} onChange={(e) => setIp(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') load(ip); }} />
-      <button className="btn-secondary !py-1" onClick={() => load(ip)}>{t('Tester')}</button>
-      <button className="btn-secondary !py-1" disabled={busy} onClick={async () => { setBusy(true); try { const r = await post('/security/geoip/update'); r.ok ? toast.success(r.output.split('\n').pop()) : toast.error(r.output || t('Échec')); load(); } catch (e) { toast.error(e); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'animate-spin' : ''} />{t('Mettre à jour les bases')}</button>
-      {st?.test && <span className="text-slate-300">{st.test.ip} → {flag(st.test.country)} {st.test.country || '?'} · {st.test.isp || t('ISP inconnu')}{st.test.asn ? ` (AS${st.test.asn})` : ''}{st.test.datacenter ? <Badge color="red">{t('hébergeur / VPN')}</Badge> : null}</span>}
+  const test = async () => { if (!f.ip.trim()) return; setTesting(true); setRes(null); try { setRes(await post('/security/ip-test', { ip: f.ip.trim(), line: f.line.trim(), server_id: f.server_id ? Number(f.server_id) : undefined })); } catch (e) { setRes({ error: e.message || String(e) }); } finally { setTesting(false); } };
+  const bad = (st?.servers || []).some((s) => s.problems.length);
+  const VERDICT = { blocked: ['red', t('Bloqué')], allowlisted: ['green', t('Autorisé par la liste d\'autorisation')], asn_unknown: ['yellow', t('Accepté — ASN inconnu')], allowed: ['green', t('Accepté')] };
+  const base = (name, date) => (name ? <>{name}{date ? <span className="text-slate-500"> · {date}</span> : null}</> : <span className="text-red-300">{t('absente')}</span>);
+  return <div className="card p-4 text-xs text-slate-400 space-y-3">
+    <div className="flex flex-wrap items-center gap-2"><p className="font-medium text-slate-200">{t('Bases pays / ASN (pays, ISP, VPN, hébergeurs)')}</p>{st && <Badge color={bad ? 'red' : 'green'}>{bad ? t('à vérifier') : t('à jour')}</Badge>}
+      <button className="btn-secondary !py-1 ml-auto" disabled={busy} onClick={async () => { setBusy(true); try { const r = await post('/security/geoip/update'); r.ok ? toast.success(r.output.split('\n').pop()) : toast.error(r.output || t('Échec')); load(); } catch (e) { toast.error(e); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'animate-spin' : ''} />{t('Mettre à jour les bases')}</button></div>
+    <p>{t('Chaque serveur a ses propres bases et les met à jour tous les mois. Le contrôle se fait sur le serveur qui sert le flux : une base absente ou ancienne sur un edge laisse passer ce que le main bloquerait. Une IP sans ASN dans la base principale est cherchée dans la base de complément.')}</p>
+    {st?.servers?.length > 0 && <div className="overflow-x-auto rounded-lg border border-line"><table className="w-full text-xs min-w-[560px]"><thead><tr><th className="th">{t('Serveur')}</th><th className="th">{t('Base ASN')}</th><th className="th">{t('Complément')}</th><th className="th">{t('Base pays')}</th><th className="th">{t('État')}</th></tr></thead>
+      <tbody>{st.servers.map((s) => <tr key={s.id}><td className="td font-medium text-slate-200">{s.name} <span className="text-slate-500">{s.type}</span></td>
+        <td className="td">{s.status ? base(s.status.asn, s.status.asn_date) : '—'}</td><td className="td">{s.status ? base(s.status.asn2, s.status.asn2_date) : '—'}</td><td className="td">{s.status ? base(s.status.country, s.status.date) : '—'}</td>
+        <td className="td">{s.problems.length ? <span className="text-amber-300">{s.problems.join(' ; ')}</span> : <span className="text-emerald-300">{t('correct')}</span>}</td></tr>)}</tbody></table></div>}
+    <div className="border-t border-line pt-3 space-y-2">
+      <p className="font-medium text-slate-200">{t('Tester une IP')}</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label={t('Adresse IP')} className="!mb-0"><Input className="!w-48" value={f.ip} onChange={(e) => setF({ ...f, ip: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') test(); }} /></Field>
+        <Field label={t('Line (facultatif)')} className="!mb-0"><Input className="!w-44" placeholder={t('identifiant')} value={f.line} onChange={(e) => setF({ ...f, line: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') test(); }} /></Field>
+        <Field label={t('Testé sur')} className="!mb-0"><Select className="!w-44" value={f.server_id} onChange={(e) => setF({ ...f, server_id: e.target.value })} options={[{ value: '', label: t('ce serveur (main)') }, ...(st?.servers || []).filter((s) => s.type !== 'main').map((s) => ({ value: String(s.id), label: s.name }))]} /></Field>
+        <button className="btn-primary !py-2" disabled={testing || !f.ip.trim()} onClick={test}>{testing ? <Spinner /> : null}{t('Tester')}</button>
+      </div>
+      {res?.error && <p className="text-red-300" role="alert">{res.error}</p>}
+      {res && !res.error && <div className="rounded-lg border border-line bg-bg-3/60 p-3 space-y-1.5 text-slate-300" role="status">
+        <div className="flex flex-wrap items-center gap-2"><Badge color={VERDICT[res.verdict]?.[0] || 'gray'}>{VERDICT[res.verdict]?.[1] || res.verdict}</Badge>
+          {res.verdict === 'blocked' && <span>{res.rule ? t('par la règle « {0} » ({1})', res.rule, res.scope === 'all' ? t('toutes les lines') : res.scope === 'normal' ? t('lines normales') : t('user-agent')) : res.reason}</span>}
+          {res.verdict === 'asn_unknown' && <span>{t('aucune base de ce serveur ne connaît l\'ASN de cette IP : aucune règle ASN ne peut s\'appliquer.')}</span>}</div>
+        <div><span className="font-mono">{res.ip}</span> → {flag(res.country)} {res.country || t('pays inconnu')} · {res.asn ? <b>AS{res.asn}</b> : <b className="text-amber-300">{t('ASN inconnu')}</b>} · {res.isp || t('opérateur inconnu')}{res.vpn ? <Badge color="red">VPN</Badge> : res.datacenter ? <Badge color="red">{t('hébergeur')}</Badge> : null}</div>
+        <div className="text-slate-400">{t('Base utilisée :')} {res.asn_source || '—'}{res.asn_source ? ` (${res.asn_source === res.bases?.asn2 ? res.bases?.asn2_date : res.bases?.asn_date || '?'})` : ''} · {t('serveur')} #{res.server_id}, {t('version')} {res.version}</div>
+        {res.line && <div className="text-slate-400">{t('Line testée :')} <b>{res.line}</b></div>}
+        {res.line_missing && <div className="text-amber-300">{t('Line introuvable : seul le blocage « Toutes les lines » a été testé.')}</div>}
+        {res.normal_rule && <div className="text-amber-300">{t('Une line normale serait bloquée par la règle « {0} » (portée « Lines normales »).', res.normal_rule)}</div>}
+        {res.problems?.length > 0 && <div className="text-amber-300">{res.problems.join(' ; ')}</div>}
+      </div>}
     </div>
   </div>;
 }
@@ -154,7 +194,7 @@ const SEC_TABS = [
   { value: 'blocked-isps', label: t('ISP / VPN bloqués'), fields: [['pattern', t('Nom ISP ou ASxxxx')], ['reason', t('Motif')], ['scope', t('Portée'), 'scope']] },
   { value: 'datacenter-asn', label: t('VPN / Datacenters') },
   { value: 'allowlist', label: t('Autorisés'), fields: [['value', t('IP, réseau (CIDR) ou ASxxxx')], ['label', t('Libellé')]] },
-  { value: 'blocked-uas', label: t('User-Agents bloqués'), fields: [['pattern', t('Contient')]] },
+  { value: 'blocked-uas', label: t('User-Agents bloqués'), fields: [['pattern', t('Texte du user-agent')], ['mode', t('Mode'), 'uamode']] },
   { value: 'temp-bans', label: t('Bans automatiques') },
   { value: 'audit', label: t('Audit') },
 ];
@@ -169,23 +209,26 @@ export function Security() {
   useEffect(() => { setRows([]); load(); }, [tab]);
   const save = async () => { try { await post(`/security/${tab}`, Object.fromEntries(Object.entries(add).map(([k, v]) => [k, v === '' ? null : v]))); setAdd(null); load(); } catch (e) { toast.error(e); } };
   return <div>
-    <PageHeader title={t('Sécurité')} sub={t('Règles anti-restream, anti-flood, bannissements, whitelist du panel et journal d\'audit')}>{cfg?.fields && tab !== 'settings' && <button className="btn-primary" onClick={() => setAdd(Object.fromEntries(cfg.fields.map(([k, , ty]) => [k, ty === 'scope' ? 'normal' : ''])))}><Plus size={16} />{t('Ajouter')}</button>}</PageHeader>
+    <PageHeader title={t('Sécurité')} sub={t('Règles anti-restream, anti-flood, bannissements, whitelist du panel et journal d\'audit')}>{cfg?.fields && tab !== 'settings' && <button className="btn-primary" onClick={() => setAdd(Object.fromEntries(cfg.fields.map(([k, , ty]) => [k, ty === 'scope' ? 'normal' : ty === 'uamode' ? 'contains' : ''])))}><Plus size={16} />{t('Ajouter')}</button>}</PageHeader>
     {tab === 'allowlist' && <div className="text-xs text-slate-400 bg-bg-3 border border-line rounded-lg px-3 py-2 mb-3">{t('Les IP, réseaux et ASN de cette liste ne sont jamais bloqués par les règles « ISP / VPN bloqués » et « serveurs d\'hébergement » (client en VPN d\'entreprise, box 4G, restreamer autorisé…). Les autres règles (pays forcé, IP autorisées de la line, User-Agent) s\'appliquent toujours.')}</div>}
     {tab === 'whitelist' && <div className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 mb-3">{t('La whitelist ne s\'applique que si « admin_ip_whitelist_enabled » est activé dans les Paramètres. Ajoutez votre IP avant d\'activer, sinon vous serez bloqué.')}</div>}
     <Tabs value={tab} onChange={setTab} tabs={SEC_TABS} />
     {tab === 'settings' && <SecuritySettings />}
+    {tab === 'blocked-uas' && <><div className="text-xs text-slate-400 bg-bg-3 border border-line rounded-lg px-3 py-2 mb-3">{t('« Contient » : le user-agent du lecteur contient ce texte (Lavf bloque Lavf/60.3.100). « Exactement » : il lui est strictement égal (VLC ne bloque pas VLC/3.0.20). Majuscules et minuscules ne comptent pas. Une line avec « contournement du blocage user-agent » n\'est pas concernée.')}</div><UaTry rules={rows} /></>}
     {tab === 'blocked-ips' && temps.length > 0 && <div className="card overflow-x-auto mb-4"><div className="px-4 py-2 text-sm font-medium border-b border-line">{t('Bans automatiques en cours ({0})', temps.length)} <span className="text-xs text-slate-500 font-normal">{t('— levés tout seuls à la fin du délai')}</span></div>
       <table className="w-full text-sm"><thead><tr><th className="th">IP</th><th className="th">{t('Motif')}</th><th className="th">{t('Expire dans')}</th><th className="th"></th></tr></thead><tbody>{temps.map((r) => <tr key={r.ip}><td className="td font-mono">{r.ip} <Badge color="yellow">auto</Badge></td><td className="td">{r.reason}</td><td className="td">{fmtDuration(r.ttl)}</td><td className="td text-right"><button className="btn-icon text-emerald-400" title={t('Débannir')} onClick={async () => { await del(`/security/temp-bans/${r.ip}`); load(); }}><ShieldCheck size={15} /></button></td></tr>)}</tbody></table></div>}
     {tab !== 'settings' && <div className="card overflow-x-auto">
       {cfg.fields && <table className="w-full text-sm"><thead><tr>{cfg.fields.map(([k, l]) => <th key={k} className="th">{l}</th>)}<th className="th">{t('Créé')}</th><th className="th"></th></tr></thead>
-        <tbody>{rows.map((r) => <tr key={r.id}>{cfg.fields.map(([k]) => <td key={k} className="td font-mono text-xs">{k === 'scope' ? (r.scope === 'all' ? <Badge color="red">{t('Toutes les lines')}</Badge> : <Badge color="gray">{t('Lines normales')}</Badge>) : k.includes('_at') ? fmtDate(r[k]) : r[k] ?? '—'}{k === 'ip' && r.auto && <Badge color="yellow">auto</Badge>}</td>)}<td className="td text-xs">{fmtDate(r.created_at)}</td><td className="td text-right"><button className="btn-icon text-red-400" onClick={async () => { await del(`/security/${tab}/${r.id}`); load(); }}><Trash2 size={15} /></button></td></tr>)}</tbody></table>}
+        <tbody>{rows.map((r) => <tr key={r.id}>{cfg.fields.map(([k]) => <td key={k} className="td font-mono text-xs">{k === 'mode' ? <Select className="!w-36 !py-1" aria-label={t('Mode de la règle')} value={r.mode || 'contains'} onChange={async (e) => { try { await put(`/security/${tab}/${r.id}`, { mode: e.target.value }); load(); } catch (err) { toast.error(err); } }} options={[{ value: 'contains', label: t('Contient') }, { value: 'exact', label: t('Exactement') }]} /> : k === 'scope' ? (r.scope === 'all' ? <Badge color="red">{t('Toutes les lines')}</Badge> : <Badge color="gray">{t('Lines normales')}</Badge>) : k.includes('_at') ? fmtDate(r[k]) : r[k] ?? '—'}{k === 'ip' && r.auto && <Badge color="yellow">auto</Badge>}</td>)}<td className="td text-xs">{fmtDate(r.created_at)}</td><td className="td text-right"><button className="btn-icon text-red-400" onClick={async () => { await del(`/security/${tab}/${r.id}`); load(); }}><Trash2 size={15} /></button></td></tr>)}</tbody></table>}
       {tab === 'datacenter-asn' && <DatacenterAsn />}
       {tab === 'temp-bans' && <table className="w-full text-sm"><thead><tr><th className="th">IP</th><th className="th">{t('Motif')}</th><th className="th">{t('Expire dans')}</th><th className="th"></th></tr></thead><tbody>{rows.map((r) => <tr key={r.ip}><td className="td font-mono">{r.ip}</td><td className="td">{r.reason}</td><td className="td">{fmtDuration(r.ttl)}</td><td className="td text-right"><button className="btn-icon text-emerald-400" title={t('Débannir')} onClick={async () => { await del(`/security/temp-bans/${r.ip}`); load(); }}><ShieldCheck size={15} /></button></td></tr>)}</tbody></table>}
       {tab === 'audit' && <table className="w-full text-sm"><thead><tr><th className="th">{t('Date')}</th><th className="th">{t('Utilisateur')}</th><th className="th">{t('Action')}</th><th className="th">{t('Cible')}</th><th className="th">{t('Détails')}</th><th className="th">IP</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td className="td text-xs">{fmtDate(r.created_at)}</td><td className="td">{r.username || '—'}</td><td className="td"><Badge color="blue">{r.action}</Badge></td><td className="td text-xs">{r.target_type} {r.target_id ? `#${r.target_id}` : ''}</td><td className="td text-xs text-slate-400 font-mono truncate max-w-xs">{JSON.stringify(r.details)}</td><td className="td font-mono text-xs">{r.ip}</td></tr>)}</tbody></table>}
       {tab !== 'datacenter-asn' && !rows.length && <Empty />}
     </div>}
     <Modal open={!!add} onClose={() => setAdd(null)} title={t('Ajouter')} size="sm" footer={<><button className="btn-secondary" onClick={() => setAdd(null)}>{t('Annuler')}</button><button className="btn-primary" onClick={save}>{t('Ajouter')}</button></>}>
-      {add && cfg.fields?.map(([k, l, type]) => type === 'scope'
+      {add && cfg.fields?.map(([k, l, type]) => type === 'uamode'
+        ? <div key={k} className="mb-3"><Field label={l} className="mb-2"><Select value={add[k]} onChange={(e) => setAdd({ ...add, [k]: e.target.value })} options={[{ value: 'contains', label: t('Contient — le user-agent contient ce texte') }, { value: 'exact', label: t('Exactement — le user-agent est égal à ce texte') }]} /></Field><UaTry single rules={[add]} /></div>
+        : type === 'scope'
         ? <div key={k} className="mb-3"><Toggle checked={add[k] === 'all'} onChange={(v) => setAdd({ ...add, [k]: v ? 'all' : 'normal' })} label={t('Bloquer au global (toutes les lines, restreamers et « contournement ISP » compris)')} /><p className="text-xs text-slate-500 mt-1">{t('Décoché : seules les lines normales sont bloquées ; les lines restreamer et celles avec « Contournement ISP bloqués » passent. La liste « Autorisés » prime dans les deux cas.')}</p></div>
         : <Field key={k} label={l} className="mb-3"><Input type={type || 'text'} value={add[k]} onChange={(e) => setAdd({ ...add, [k]: e.target.value })} /></Field>)}
     </Modal>

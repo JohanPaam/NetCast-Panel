@@ -8,6 +8,7 @@ import { lookupIp } from '../lib/geoip.js';
 import { sha256 } from '../lib/crypto.js';
 import { registerFailure, securityLists, ipInCidr } from '../plugins/security.js';
 import { sysLog } from '../lib/logger.js';
+import { accessDecision, ispDecision } from '../lib/accessRules.js';
 
 /**
  * Retourne la line si username/password valides (cache Redis 20s), sinon null.
@@ -73,38 +74,36 @@ export function lineStatus(line) {
   return 'Active';
 }
 
+/** IP ou ASN dans la liste d'autorisation (Sécurité → Autorisés) */
+export function allowlisted(ip, geo) {
+  const L = securityLists();
+  return !!((geo?.asn && L.allowAsn?.has(Number(geo.asn))) || (L.allowIps || []).some((c) => { try { return ipInCidr(ip, c); } catch { return false; } }));
+}
 /**
- * Vérifie que la line peut lire depuis cette requête (IP, UA, pays, ISP).
- * Retourne { ok, reason, geo }.
+ * Vérifie que la line peut lire depuis cette requête (IP, UA, pays, ISP). La décision est une fonction pure (lib/accessRules.js).
+ * Retourne { ok, reason, rule, geo }.
  */
 export async function checkLineAccess(line, req) {
-  const ip = req.ip;
-  const ua = req.headers['user-agent'] || '';
-  const geo = lookupIp(ip);
-  const st = lineStatus(line);
-  if (st !== 'Active') return { ok: false, reason: st, geo };
-  if (line.allowed_ips?.length && !line.allowed_ips.some((c) => ipInCidr(ip, c))) return { ok: false, reason: 'IP not allowed', geo };
-  if (!line.bypass_ua) { const uas = securityLists().uas; const l = ua.toLowerCase(); if (ua && uas.length && uas.some((p) => l.includes(p))) return { ok: false, reason: 'User-Agent blocked', geo }; }
-  if (line.allowed_user_agents?.length && !line.allowed_user_agents.some((p) => ua.toLowerCase().includes(p.toLowerCase()))) return { ok: false, reason: 'User-Agent not allowed', geo };
-  if (line.forced_country && geo.country && geo.country !== line.forced_country) return { ok: false, reason: 'Country not allowed', geo };
-  if (line.is_isplock && geo.asn) {
-    const asn = `AS${geo.asn}`;
-    if (!line.isp_lock_asn) { line.isp_lock_asn = asn; query('UPDATE lines SET isp_lock_asn=$2 WHERE id=$1 AND isp_lock_asn IS NULL', [line.id, asn]).catch(() => {}); }
-    else if (line.isp_lock_asn !== asn) return { ok: false, reason: 'ISP lock', geo };
-  }
-  const allowed = (() => { const L = securityLists(); return (geo.asn && L.allowAsn?.has(Number(geo.asn))) || (L.allowIps || []).some((c) => { try { return ipInCidr(ip, c); } catch { return false; } }); })();
-  const ispName = (geo.isp || '').toLowerCase();
-  const asnKey = geo.asn ? `as${geo.asn}` : '';
-  const ispMatch = (patterns) => patterns.length && (ispName || asnKey) && patterns.some((p) => ispName.includes(p) || asnKey === p);
-  // ISP / ASN bloqués « au global » : toutes les lines, restreamers et contournement ISP compris (seule la liste d'autorisation passe)
-  if (!allowed && ispMatch(securityLists().ispsAll || [])) return { ok: false, reason: 'ISP blocked', geo };
-  if (!line.blocked_isps_bypass && !line.is_restreamer && !allowed) {
-    if (ispMatch(securityLists().isps)) return { ok: false, reason: 'ISP blocked', geo };
-    // VPN connu et hébergeur sont deux règles distinctes (3.12.0) : réglage global + autorisation par line (« autoriser les datacenters » n'ouvre pas les VPN)
-    if (geo.vpn) { if (getSetting('block_vpn_asn', true) !== false && !line.allow_vpn) return { ok: false, reason: 'VPN blocked', geo }; }
-    else if (geo.datacenter && getSetting('block_datacenter_asn', true) !== false && !line.allow_datacenter) return { ok: false, reason: 'Datacenter blocked', geo };
-  }
-  return { ok: true, geo };
+  const ip = req.ip; const geo = lookupIp(ip);
+  const d = accessDecision(line, { status: lineStatus(line), ip, ua: req.headers['user-agent'] || '', geo, allowed: allowlisted(ip, geo), inCidr: ipInCidr, lists: securityLists(),
+    blockVpn: getSetting('block_vpn_asn', true) !== false, blockDatacenter: getSetting('block_datacenter_asn', true) !== false });
+  if (d.setIspLock) { line.isp_lock_asn = d.setIspLock; query('UPDATE lines SET isp_lock_asn=$2 WHERE id=$1 AND isp_lock_asn IS NULL', [line.id, d.setIspLock]).catch(() => {}); }
+  return { ...d, geo };
+}
+/**
+ * 3.22.0 — règle ISP / ASN « Toutes les lines » seule, pour les chemins qui n'ont pas le contrôle complet : segments HLS et replay, émission d'un
+ * jeton, playlists, EPG, anciennes API, espace client. En mémoire, sans base ni Redis : peut précéder chaque segment. Renvoie { ok, reason, rule }.
+ */
+export function globalBlock(req) {
+  const L = securityLists(); if (!L.ispsAll?.length) return { ok: true };
+  const geo = lookupIp(req.ip);
+  return ispDecision(null, geo, allowlisted(req.ip, geo), L);
+}
+/** 3.22.0 — relais .ts : revérifié à chaque contrôle (10 s). Un lecteur déjà connecté qui tombe sous une nouvelle règle ISP / ASN est coupé. */
+export function relayBlocked(line, req) {
+  const L = securityLists(); if (!L.ispsAll?.length && !L.isps?.length) return false;
+  const geo = lookupIp(req.ip);
+  return !ispDecision(line, geo, allowlisted(req.ip, geo), L).ok;
 }
 
 /**
@@ -203,9 +202,9 @@ export async function touchConnection(line, req, { type, id, container }, { forc
     // 3.13.2 — l'historique est écrit sans faire attendre le lecteur (son numéro rejoint la fiche à l'arrivée) et toute la fiche part en un seul
     // aller-retour Redis (avant : 1 requête PostgreSQL + 5 commandes Redis l'une après l'autre avant le premier octet de vidéo)
     query(
-      `INSERT INTO line_activity (line_id, stream_type, stream_id, server_id, ip, country, isp, user_agent, container)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-      [line.id, type, id, Number(process.env.SERVER_ID || 1), ip, geo.country, geo.isp, ua, container],
+      `INSERT INTO line_activity (line_id, stream_type, stream_id, server_id, ip, country, isp, user_agent, container, asn)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+      [line.id, type, id, Number(process.env.SERVER_ID || 1), ip, geo.country, geo.isp, ua, container, geo.asn ?? (geo.asn_unknown ? 0 : null)], // asn 0 = recherché, inconnu de la base
     ).then(async ({ rows }) => { const aid = rows[0]?.id; if (!aid) return; if (await redis.exists(key)) await redis.pipeline().hset(key, 'activity_id', aid).expire(key, CONN_TTL).exec(); else await query('UPDATE line_activity SET ended_at=now() WHERE id=$1 AND ended_at IS NULL', [aid]); }).catch(() => {});
     // 3.14.2 — ouvertures simultanées : plusieurs demandes passaient le contrôle avant qu'aucune ne soit enregistrée, et toutes étaient acceptées.
     // La place est maintenant prise dans Redis en une seule opération indivisible : compter, puis inscrire seulement s'il reste une place.

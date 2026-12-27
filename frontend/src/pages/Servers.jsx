@@ -236,6 +236,7 @@ function PerfModal({ server, onClose }) {
     if (d.hls && d.hls.free < d.hls.total * 0.1) verdicts.push(`Espace HLS presque plein (${fmtBytes(d.hls.free)} libres) : les flux vont échouer — réduisez la durée des segments ou agrandissez le tmpfs.`);
     if (d.procs.fallocate > 3) verdicts.push(`${d.procs.fallocate} processus fallocate encore actifs : anciens FFmpeg (< 1.9.20) — redémarrez les flux concernés.`);
     if (d.memory.free < d.memory.total * 0.05) verdicts.push(`Mémoire système presque épuisée (${fmtBytes(d.memory.free)} libres).`);
+    for (const p of d.geoip?.problems || []) verdicts.push(`Bases pays / ASN de ce serveur : ${p}. Sécurité → Paramètres → « Mettre à jour les bases ».`);
     if (!verdicts.length) verdicts.push('Rien d\'anormal côté processus : si le panel est lent, le problème est réseau (latence vers le serveur, DNS, Cloudflare) ou nginx.');
   }
   return <Modal open={!!server} onClose={onClose} title={`Diagnostic — ${server?.name || ''}`} size="lg" footer={<><button className="btn-secondary" disabled={loading} onClick={load}><RefreshCw size={14} className={loading ? 'animate-spin' : ''} />{t('Actualiser')}</button><button className="btn-primary" onClick={onClose}>{t('Fermer')}</button></>}>
@@ -247,6 +248,7 @@ function PerfModal({ server, onClose }) {
         <K label={t('Max sur 5 min')} v={`${d.loop.max_window_ms} ms`} warn={d.loop.max_window_ms > 500} />
         <K label={t('CPU du processus')} v={`${d.cpu.process_pct} %`} warn={d.cpu.process_pct > 80} hint={t('100 % = un cœur entier (Node est mono-thread)')} />
         <K label={t('Charge système')} v={`${d.cpu.load1.toFixed(2)} / ${d.cpu.cores} cœurs`} warn={d.cpu.load1 > d.cpu.cores * 1.5} />
+        {d.geoip && <K label={t('Base ASN')} v={d.geoip.asn ? `${d.geoip.asn_date || '?'}${d.geoip.asn2 ? ' + complément' : ''}` : 'absente'} warn={d.geoip.problems?.length > 0} hint={t('Sert aux règles ASN / ISP, VPN et hébergeurs de ce serveur')} />}
         <K label={t('PostgreSQL (SELECT 1)')} v={`${d.pg.latency_ms < 0 ? 'ERREUR' : Math.round(d.pg.latency_ms * 10) / 10 + ' ms'}`} warn={d.pg.latency_ms > 50 || d.pg.latency_ms < 0} />
         <K label={t('Connexions PG')} v={t('{0} ({1} actives, {2} idle-tx, {3} bloquées) / {4}', d.pg.total ?? '?', d.pg.active ?? '?', d.pg.idle_tx ?? '?', d.pg.waiting ?? '?', d.pg.max_connections ?? '?')} warn={d.pg.waiting > 0} />
         <K label={t('Pool Node → PG')} v={`${d.pool.total}/${d.pool.max} · ${d.pool.idle} libres · ${d.pool.waiting} en attente`} warn={d.pool.waiting > 0} />

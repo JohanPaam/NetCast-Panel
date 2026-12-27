@@ -69,6 +69,7 @@ export default async function clientPortalRoutes(app) {
     try { payload = token ? app.jwt.verify(token) : null; } catch { payload = null; }
     if (!payload || payload.type !== 'client' || !payload.line_id) return reply.code(401).send({ error: 'Non authentifié' });
     if (!portalEnabled()) return reply.code(403).send({ error: 'Espace client désactivé' });
+    { const gb = (await import('../services/lineAuth.js')).globalBlock(req); if (!gb.ok) return reply.code(403).send({ error: 'Accès refusé depuis ce réseau' }); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     const line = await one('SELECT * FROM lines WHERE id=$1', [payload.line_id]);
     if (!line) return reply.code(401).send({ error: 'Abonnement introuvable' });
     // sécurité : un changement de mot de passe de la line invalide les jetons émis avant (empreinte pw dans le JWT)

@@ -1,5 +1,45 @@
 # Historique des versions — NetCast
 
+## [3.22.0] — 2026-12-27 — Sécurité : un ASN bloqué pouvait laisser passer une connexion ; user-agents bloqués en deux modes
+
+**Ordre de mise à jour : le main d'abord, puis chaque edge.** Le contrôle se fait sur le serveur qui sert le flux : tant qu'un edge n'est pas à jour, il garde l'ancien comportement. Le main doit passer en premier (il prépare la base de données).
+
+### Ce qui s'est passé
+Une règle « ASN bloqué », portée « Toutes les lines », n'a pas empêché une lecture depuis une adresse de cet ASN.
+
+**Cause trouvée.** Le panel reconnaît l'ASN d'une adresse IP grâce à une base embarquée (DB-IP Lite). Cette base ne connaît pas toutes les adresses : sur un tirage de 200 000 adresses dont elle connaît le pays, **15 % n'ont aucun ASN**, dont des plages entières d'hébergeurs. Pour ces adresses, le panel affichait bien le pays mais ne savait pas à quel opérateur elles appartenaient : aucune règle ASN / ISP, ni le blocage VPN et hébergeurs, ne pouvait s'appliquer. La règle était correcte ; c'est l'adresse qui n'était pas reconnue.
+
+**Correction.** Une seconde base (RouteViews + DB-IP) est maintenant embarquée. Elle est interrogée seulement quand la première ne connaît pas l'adresse. Sur le même tirage, les adresses sans ASN passent de 15 % à 10 %. Il en reste donc : voir « ASN inconnu » plus bas.
+
+À savoir : des adresses d'hébergeurs et de VPN jusqu'ici non reconnues le seront après la mise à jour. Les lines normales qui les utilisaient seront refusées, si le blocage VPN / hébergeurs est actif. C'est le comportement voulu, mais attendez-vous à quelques tickets.
+
+### Autres failles corrigées en chemin
+- **Chemins sans contrôle.** Une règle « Toutes les lines » est maintenant appliquée partout : lecture .ts et .m3u8, segments HLS, liens à jeton et leur création, replay et ses segments, films et séries, lecteur web, espace client, portail MAC, API des applications, playlist M3U, EPG. Avant, les segments, les playlists, l'EPG et l'API des applications répondaient encore depuis un ASN bloqué. Seule exception : la liste d'autorisation (Sécurité → Autorisés).
+- **Lecteurs déjà connectés.** Un lecteur qui tombe sous une nouvelle règle est coupé : en .ts au contrôle suivant (10 secondes), en .m3u8 au segment ou à la playlist suivante (quelques secondes). Avant, il continuait jusqu'à ce qu'il se reconnecte.
+- **Règles appliquées tout de suite.** Une règle ajoutée, modifiée ou supprimée est rechargée immédiatement sur tous les serveurs. Avant : jusqu'à 15 secondes.
+- **Bases tenues à jour sur chaque serveur.** Avant, seul le main mettait ses bases à jour chaque mois ; un edge gardait celles de sa dernière mise à jour du panel. Maintenant chaque serveur met à jour les siennes. Le bouton « Mettre à jour les bases » agit sur tous les serveurs.
+- **Motifs nettoyés.** `as14061`, `AS 14061` ou `14061` avec des espaces sont enregistrés `AS14061`. Les règles existantes sont nettoyées à la mise à jour. Avant, une règle mal saisie ne correspondait à rien, sans message.
+
+### Nouveaux outils — Sécurité → Paramètres de sécurité
+- **État des bases par serveur** : pour chaque serveur, la base ASN, la base de complément, la base pays, avec leur date. Une base absente ou de plus de 120 jours est signalée en clair, ici et dans le diagnostic du serveur (page Serveurs).
+- **Tester une IP** : saisissez une adresse, une line si vous voulez, et le serveur sur lequel faire le test (main ou edge). Le panel affiche le pays, l'ASN, l'opérateur, la base utilisée et sa date, puis le verdict : bloqué par telle règle, autorisé par la liste d'autorisation, accepté, ou « ASN inconnu ». Faites le test sur l'edge qui sert vos clients : c'est sa base qui compte.
+
+### « ASN inconnu »
+Quand aucune base ne connaît l'ASN d'une adresse, la connexion est acceptée comme avant. Elle est maintenant marquée **« ASN inconnu »** dans **Connexions → Historique**, qui affiche aussi l'ASN et l'opérateur de chaque connexion. Si une adresse indésirable apparaît ainsi, bloquez-la par son IP ou sa plage (Sécurité → IPs bannies) : une règle ASN ne peut pas l'atteindre.
+
+### User-agents bloqués : deux modes (Sécurité → User Agents bloqués)
+- **Contient** : le user-agent du lecteur contient ce texte. `Lavf` bloque `Lavf/60.3.100`. C'est le comportement d'avant.
+- **Exactement** : le user-agent est strictement égal à ce texte. `VLC` ne bloque pas `VLC/3.0.20`.
+- Majuscules et minuscules ne comptent pas, les espaces au début et à la fin non plus.
+- **Vos règles existantes restent en « Contient » : rien ne change à la mise à jour.**
+- Le mode se change directement dans la liste, sans recréer la règle.
+- Essai en direct au-dessus de la liste et dans la fenêtre d'ajout : tapez un user-agent, vous voyez quelles règles le bloqueraient.
+- L'option « contournement du blocage user-agent » d'une line fonctionne comme avant. La liste des user-agents autorisés d'une line n'a pas été modifiée.
+
+### Limites à connaître
+- Les bases ASN sont publiées par un tiers. La dernière version publiée date de juin 2026 : « Mettre à jour les bases » n'apportera rien de plus récent tant qu'il n'en publie pas. Une plage d'adresses attribuée depuis peut donc rester inconnue.
+- Un film ou un épisode en cours de téléchargement par le lecteur n'est pas interrompu au milieu ; la requête suivante est refusée.
+
 ## [3.21.0] — 2026-12-23 — Espace client : test de connexion, rappels d'expiration complétés, reprise de lecture
 
 ### Page « Tester ma connexion » (désactivée par défaut)

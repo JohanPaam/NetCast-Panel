@@ -73,6 +73,7 @@ export async function perfSnapshot() {
     memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, total: os.totalmem(), free: os.freemem() },
     pool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount, max: config.db.max },
     pg: { latency_ms: pgMs, ...(pg || {}) }, redis: { latency_ms: redisMs },
+    geoip: await import('./geoip.js').then(async (g) => { const st = g.geoipStatus(); return { ...st, problems: (await import('./accessRules.js')).geoProblems(st) }; }).catch(() => null),
     procs: { ffmpeg: countProcs('ffmpeg'), ffprobe: countProcs('ffprobe'), fallocate: countProcs('fallocate') },
     hls, routes: topRoutes(10), slow_queries: slowQueries,
   };

@@ -488,7 +488,7 @@ PY
     # bases GeoIP intégrées (DB-IP Lite via npm) : mise à jour à la dernière version publiée
     # un seul npm à la fois (verrou), priorité basse : ne doit jamais gêner le panel ni les flux
     exec 9>/var/lib/iptv-panel/.geoip-update.lock; flock -n 9 || { echo "mise à jour GeoIP déjà en cours"; exit 3; }
-    cd /opt/iptv-panel/backend && nice -n 15 ionice -c3 sudo -u iptv npm update --no-audit --no-fund --loglevel=error @ip-location-db/dbip-country-mmdb @ip-location-db/dbip-asn-mmdb 2>&1 | tail -3
+    cd /opt/iptv-panel/backend && nice -n 15 ionice -c3 sudo -u iptv npm update --no-audit --no-fund --loglevel=error @ip-location-db/dbip-country-mmdb @ip-location-db/dbip-asn-mmdb @ip-location-db/asn-mmdb 2>&1 | tail -3
     v=$(node -e "console.log(require('/opt/iptv-panel/backend/node_modules/@ip-location-db/dbip-country-mmdb/package.json').version)" 2>/dev/null); echo "GeoIP DB-IP Lite : version ${v:-?}"
     ;;
   archive-mount)

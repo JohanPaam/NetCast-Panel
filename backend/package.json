@@ -1,6 +1,6 @@
 {
   "name": "iptv-panel-backend",
-  "version": "3.21.0",
+  "version": "3.22.0",
   "description": "IPTV Panel — API, Xtream-compatible player API and streaming engine",
   "type": "module",
   "main": "src/server.js",
@@ -19,6 +19,7 @@
     "@fastify/rate-limit": "^10.1.1",
     "@fastify/static": "^8.0.2",
     "@fastify/websocket": "^11.0.1",
+    "@ip-location-db/asn-mmdb": "^2.3.2026061719",
     "@ip-location-db/dbip-asn-mmdb": "^2.3.2026060407",
     "@ip-location-db/dbip-country-mmdb": "^2.3.2026060120",
     "argon2": "^0.41.1",

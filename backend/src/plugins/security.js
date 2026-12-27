@@ -7,6 +7,7 @@ import { many } from '../db/pool.js';
 import { redis } from '../lib/redis.js';
 import { getSetting } from '../lib/settings.js';
 import { sysLog } from '../lib/logger.js';
+import { uaBlockedBy, cleanUaRule } from '../lib/accessRules.js';
 
 // Test d'appartenance IP à un CIDR (IPv4 + IPv6 simplifié)
 function ipToBigInt(ip) {
@@ -41,10 +42,11 @@ export async function refreshSecurityLists(force = false) {
   if (!force && Date.now() - lists.at < 10_000) return lists;
   lists.banned = (await many(`SELECT ip::text FROM blocked_ips WHERE expires_at IS NULL OR expires_at > now()`)).map((r) => r.ip);
   lists.whitelist = (await many(`SELECT ip::text FROM admin_ip_whitelist`)).map((r) => r.ip);
-  lists.uas = (await many(`SELECT pattern FROM blocked_user_agents`)).map((r) => r.pattern.toLowerCase());
+  // 3.22.0 — règles { pattern, mode } ; un serveur mis à jour avant le main (colonne « mode » pas encore créée) garde le mode « contient »
+  lists.uas = (await many(`SELECT pattern, mode FROM blocked_user_agents`).catch(() => many(`SELECT pattern FROM blocked_user_agents`))).map(cleanUaRule).filter((r) => r.pattern);
   const isps = await many(`SELECT pattern, scope FROM blocked_isps`);
-  lists.isps = isps.filter((r) => r.scope !== 'all').map((r) => r.pattern.toLowerCase());     // lines normales (restreamers / contournement exemptés)
-  lists.ispsAll = isps.filter((r) => r.scope === 'all').map((r) => r.pattern.toLowerCase());  // portée globale : toutes les lines
+  lists.isps = isps.filter((r) => r.scope !== 'all').map((r) => r.pattern);     // lines normales (restreamers / contournement exemptés)
+  lists.ispsAll = isps.filter((r) => r.scope === 'all').map((r) => r.pattern);  // portée globale : toutes les lines
   // liste d'autorisation : IP / CIDR → allowIps, ASxxxx → allowAsn (contourne ISP bloqués + VPN / datacenters)
   const allow = (await many(`SELECT value FROM access_allowlist`).catch(() => [])).map((r) => String(r.value || '').trim()).filter(Boolean);
   lists.allowIps = allow.filter((v) => !/^as\d+$/i.test(v));
@@ -55,6 +57,8 @@ export async function refreshSecurityLists(force = false) {
   return lists;
 }
 export const securityLists = () => lists;
+/** Après une modification des règles : rechargées ici, et dans tous les processus de tous les serveurs (message Redis) */
+export async function securityChanged() { await refreshSecurityLists(true); await redis.publish('security:changed', '1').catch(() => {}); }
 const internalExtra = () => String(getSetting('internal_allowed_ips', '') || '').split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
 /** Adresses des serveurs du panel : host, IP privée et hôte SSH de chaque serveur, noms résolus en IP (toutes les minutes) */
 let serverIpsAt = 0;
@@ -149,7 +153,7 @@ export default fp(async function securityPlugin(app) {
 
     // UA bloqués : appliqué ici au panel ; pour les lecteurs, appliqué dans checkLineAccess (respecte line.bypass_ua)
     const ua = (req.headers['user-agent'] || '').toLowerCase();
-    if (ua && lists.uas.length && req.url.startsWith('/api/') && lists.uas.some((p) => ua.includes(p))) {
+    if (ua && lists.uas.length && req.url.startsWith('/api/') && uaBlockedBy(lists.uas, ua)) {
       return reply.code(403).send('Forbidden');
     }
   });

@@ -5,6 +5,7 @@ import maxmind from 'maxmind';
 import { config } from '../config.js';
 
 let asnReader = null;
+let asn2Reader = null; // 3.22.0 — base ASN de complément (RouteViews + DB-IP) : interrogée quand la base principale ne connaît pas l'IP
 let countryReader = null;
 
 // ASN de datacenters / VPN grand public — liste éditable, complétée par la table blocked_isps
@@ -30,33 +31,41 @@ export const asnKind = (asn) => (asn == null ? null : asnLists.vpn.has(Number(as
 import { createRequire } from 'node:module';
 const req = createRequire(import.meta.url);
 function bundled(pkg, file) { try { return req.resolve(`${pkg}/${file}`); } catch { return null; } }
-export let geoipSource = { asn: null, country: null, date: null };
+export let geoipSource = { asn: null, country: null, date: null, asn_date: null, asn2: null, asn2_date: null };
+/** Date d'une base : celle du paquet npm (AAAAMMJJ dans son numéro de version), sinon celle du fichier déposé à la main */
+const pkgDate = (pkg) => { try { const m = String(req(`${pkg}/package.json`).version || '').match(/(\d{4})(\d{2})(\d{2})/); return m ? `${m[1]}-${m[2]}-${m[3]}` : null; } catch { return null; } };
+const fileDate = (p) => { try { return fs.statSync(p).mtime.toISOString().slice(0, 10); } catch { return null; } };
 export async function initGeoIp() {
-  asnReader = null; countryReader = null;
+  asnReader = null; countryReader = null; asn2Reader = null; geoipSource = { asn: null, country: null, date: null, asn_date: null, asn2: null, asn2_date: null };
   const asnPath = fs.existsSync(config.geoipDb) ? config.geoipDb : bundled('@ip-location-db/dbip-asn-mmdb', 'dbip-asn.mmdb');
   const countryPath = fs.existsSync(config.geoipCountryDb) ? config.geoipCountryDb : bundled('@ip-location-db/dbip-country-mmdb', 'dbip-country.mmdb');
   // les deux bases (≈ 35 Mo) sont ouvertes en parallèle : gagne quelques centaines de ms au démarrage de chaque processus (principal + workers)
   const [a, c] = await Promise.all([asnPath ? maxmind.open(asnPath).catch(() => null) : null, countryPath ? maxmind.open(countryPath).catch(() => null) : null]);
-  if (a) { asnReader = a; geoipSource.asn = asnPath.includes('node_modules') ? 'DB-IP Lite (intégrée)' : 'MaxMind GeoLite2'; }
+  if (a) { asnReader = a; const own = !asnPath.includes('node_modules'); geoipSource.asn = own ? 'MaxMind GeoLite2' : 'DB-IP Lite (intégrée)'; geoipSource.asn_date = own ? fileDate(asnPath) : pkgDate('@ip-location-db/dbip-asn-mmdb'); }
+  // 3.22.0 — la base DB-IP Lite laisse sans ASN environ 15 % des adresses dont elle connaît le pays (des plages entières d'hébergeurs) :
+  // sans ASN, aucune règle ASN / ISP, VPN ou hébergeur ne s'applique. La base de complément est interrogée seulement pour ces adresses,
+  // les autres gardent l'ASN de la base principale (les lines « ISP lock » ne changent donc pas d'ASN).
+  const asn2Path = bundled('@ip-location-db/asn-mmdb', 'asn.mmdb');
+  const a2 = asn2Path ? await maxmind.open(asn2Path).catch(() => null) : null;
+  if (a2) { asn2Reader = a2; geoipSource.asn2 = 'RouteViews + DB-IP (intégrée)'; geoipSource.asn2_date = pkgDate('@ip-location-db/asn-mmdb'); }
   if (c) { countryReader = c; geoipSource.country = countryPath.includes('node_modules') ? 'DB-IP Lite (intégrée)' : 'MaxMind GeoLite2'; }
   try { const pj = req('@ip-location-db/dbip-country-mmdb/package.json'); const v = String(pj.version || ''); const m = v.match(/(\d{4})(\d{2})(\d{2})/); geoipSource.date = m ? `${m[1]}-${m[2]}-${m[3]}` : v; } catch {}
   return { asn: !!asnReader, country: !!countryReader, source: geoipSource };
 }
-export const geoipStatus = () => ({ asn: !!asnReader, country: !!countryReader, ...geoipSource });
+export const geoipStatus = () => ({ ...geoipSource, asn: asnReader ? geoipSource.asn : null, asn2: asn2Reader ? geoipSource.asn2 : null, country: countryReader ? geoipSource.country : null });
 
 export function lookupIp(ip) {
   const out = { country: null, asn: null, isp: null, datacenter: false, vpn: false }; // datacenter = hébergeur OU VPN (statistiques, détection de restream) ; vpn = VPN connu
   ip = String(ip || '').replace(/^::ffff:/i, '');
   if (!ip || ip === '127.0.0.1' || ip === '::1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) return out;
   try {
-    if (asnReader) {
-      const a = asnReader.get(ip);
-      if (a) {
-        out.asn = a.autonomous_system_number ?? null;
-        out.isp = a.autonomous_system_organization ?? null;
-        const kind = asnKind(out.asn); out.datacenter = !!kind; out.vpn = kind === 'vpn';
-      }
-    }
+    let a = asnReader ? asnReader.get(ip) : null; let from = geoipSource.asn;
+    if (!a?.autonomous_system_number && asn2Reader) { a = asn2Reader.get(ip); from = geoipSource.asn2; }
+    if (a?.autonomous_system_number) {
+      out.asn = a.autonomous_system_number; out.asn_source = from;
+      out.isp = a.autonomous_system_organization ?? null;
+      const kind = asnKind(out.asn); out.datacenter = !!kind; out.vpn = kind === 'vpn';
+    } else out.asn_unknown = true; // adresse publique sans ASN (base absente, ou plage inconnue des deux bases)
     if (countryReader) {
       const c = countryReader.get(ip);
       out.country = c?.country?.iso_code ?? c?.country_code ?? null;   // GeoLite2 ou DB-IP Lite

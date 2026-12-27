@@ -14,7 +14,7 @@ import { one, many } from '../db/pool.js';
 import { redis, cacheGet, CONN_TTL } from '../lib/redis.js';
 import { getSetting } from '../lib/settings.js';
 import { sysLog } from '../lib/logger.js';
-import { lineContent, lineStatus, checkLineAccess, touchConnection, endConnection } from '../services/lineAuth.js';
+import { lineContent, lineStatus, checkLineAccess, globalBlock, touchConnection, endConnection } from '../services/lineAuth.js';
 import { catalog } from '../xtream/playerApi.js';
 import { serveLocalFile, proxyRemote } from '../xtream/playback.js';
 import { resolveRemoteUrl } from '../lib/remoteUrl.js';
@@ -181,6 +181,7 @@ export async function clientCatalogRoutes(app) {
     try { payload = token ? app.jwt.verify(token) : null; } catch { payload = null; }
     if (!payload || payload.type !== 'client' || !payload.line_id) return err(reply, 401, 'Non authentifié');
     if (!portalEnabled()) return err(reply, 403, 'Espace client désactivé');
+    { const gb = globalBlock(req); if (!gb.ok) return err(reply, 403, 'Accès refusé depuis ce réseau'); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     const line = await one('SELECT * FROM lines WHERE id=$1', [payload.line_id]);
     if (!line) return err(reply, 401, 'Abonnement introuvable');
     req.line = line;

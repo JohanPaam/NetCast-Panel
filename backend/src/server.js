@@ -414,12 +414,14 @@ if (cluster.isWorker) process.on('message', async (msg) => { if (msg?.profileReq
 
 // ---- Pub/Sub Redis ----
 await loadLiveAds(); // pubs en cours (reprise après redémarrage d'un processus)
-await redisSub.subscribe('logs', 'streams:changed', 'settings:changed', 'lines:changed', 'geoip:updated', ADS_CHANNEL, ...(ownsStreams ? [`server:${config.serverId}:cmd`] : []));
+await redisSub.subscribe('logs', 'streams:changed', 'settings:changed', 'lines:changed', 'security:changed', 'geoip:updated', ADS_CHANNEL, ...(ownsStreams ? [`server:${config.serverId}:cmd`] : []));
 let settingsTimer = null; // regroupe les rafales de modifications (une clé = un message)
 redisSub.on('message', async (channel, msg) => {
   if (channel === ADS_CHANNEL) { handleAdsMessage(msg).catch(() => {}); return; }
   if (channel === 'lines:changed') { clearLocalAuthCache(); return; }
-  if (channel === 'geoip:updated') { initGeoIp().then((g) => app.log.info({ geo: g }, 'GeoIP rechargé')).catch(() => {}); }
+  // 3.22.0 — règle de sécurité modifiée sur le main : rechargée tout de suite dans chaque processus de chaque serveur (avant : au plus 15 s plus tard)
+  if (channel === 'security:changed') { import('./plugins/security.js').then((m) => m.refreshSecurityLists(true)).catch(() => {}); return; }
+  if (channel === 'geoip:updated') { initGeoIp().then((g) => { app.log.info({ geo: g }, 'GeoIP rechargé'); if (cluster.isPrimary) import('./services/geoUpdate.js').then((m) => m.reportGeo()); }).catch(() => {}); }
   if (channel === 'settings:changed') { clearTimeout(settingsTimer); settingsTimer = setTimeout(() => loadSettings(true).then(() => { if (ownsStreams) (config.isEdge ? loadOffairIds() : syncOffairStreams()).catch(() => {}); else loadOffairIds().catch(() => {}); }).catch(() => {}), 1500); }
   if (channel === `server:${config.serverId}:cmd`) {
     try {
@@ -435,6 +437,8 @@ redisSub.on('message', async (channel, msg) => {
       if (cmd === 'log') { await redis.set(`stream:${id}:log:${nonce}`, sm.logTail(Number(id), 20000) || `(aucun log FFmpeg pour #${id} sur le serveur ${config.serverId} — flux jamais démarré ici)`, 'EX', 30); return; }
       if (cmd === 'procs') { const { procSnapshot } = await import('./lib/procList.js'); await redis.set(`server:${config.serverId}:procs:${nonce}`, JSON.stringify(await procSnapshot()), 'EX', 30); return; }
       if (cmd === 'kill-proc') { const { killProc } = await import('./lib/procList.js'); let r; try { r = killProc(JSON.parse(msg).pid); } catch (e) { r = { error: e.message }; } await redis.set(`server:${config.serverId}:kill:${nonce}`, JSON.stringify(r), 'EX', 30); return; }
+      if (cmd === 'ip-test') { const p = JSON.parse(msg); const { ipTest } = await import('./services/ipTest.js'); const r = await ipTest({ ip: p.ip, line: p.line }).catch((e) => ({ error: e.message })); await redis.set(`server:${config.serverId}:iptest:${nonce}`, JSON.stringify(r), 'EX', 30); return; }
+      if (cmd === 'geoip-update') { const { updateGeoHere } = await import('./services/geoUpdate.js'); updateGeoHere().catch(() => {}); return; }
       if (cmd === 'perf') { const { perfSnapshot } = await import('./lib/perf.js'); await redis.set(`server:${config.serverId}:perf:${nonce}`, JSON.stringify(await perfSnapshot()), 'EX', 30); return; }
       if (cmd === 'profile') { const r = await profileHere(target, seconds).catch((e) => ({ error: e.message })); await redis.set(`server:${config.serverId}:profile:${nonce}`, JSON.stringify(r), 'EX', 120); return; }
       if (cmd === 'ping') { await redis.set(`server:${config.serverId}:pong:${nonce}`, JSON.stringify({ server_id: config.serverId, version: config.version, edge: config.isEdge, streams: sm.runningIds().length, ts: Date.now() }), 'EX', 30); return; }
@@ -464,6 +468,7 @@ if (ownsStreams) {
   startArchivePurge();
   import('./services/archiveStorage.js').then((m) => m.startArchiveStorage()).catch((e) => console.warn('archiveStorage :', e.message)); // stockage SFTP des archives (v1.1.3)
   startStatsReporter();
+  import('./services/geoUpdate.js').then((m) => { m.reportGeo(); m.startGeoAutoUpdate(); }).catch((e) => console.warn('geoUpdate :', e.message)); // bases pays / ASN de ce serveur (3.22.0)
   if (!config.isEdge) import('./services/serverService.js').then((m) => m.realignMainAddress()).catch((e) => console.warn('realignMainAddress :', e.message)); // base restaurée depuis un autre serveur (v1.1.13)
   if (!config.isEdge) { startReachability(); startRequestAutoClose(); startEpgScheduler(); startCron(); startVodFoldersScheduler(); startRecordings(); startActivityRollup(); startAsnLists(); startDiscordStatus(); startAlerts(); startEvents(); import('./services/progress.js').then((m) => m.startProgressFlush()); setTimeout(() => ensureActivityIndexes(), 60_000).unref(); startBackupScheduler(); startUpdateCheck(); startWatchStats(); startSslRenewal(); startEdgeAutoUpdate(); startEdgeAlerts(); await ensureVapid().catch((e) => app.log.warn(`VAPID : ${e.message}`)); }
 }

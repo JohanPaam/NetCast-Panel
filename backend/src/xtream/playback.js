@@ -16,7 +16,7 @@ import { request as undiciRequest } from 'undici';
 import { config } from '../config.js';
 import { one } from '../db/pool.js';
 import { redis, CONN_TTL, ttlCache } from '../lib/redis.js';
-import { findLine, checkLineAccess, resolveOutput, serverOutput, lineIsFull, showRefusalVideo, touchConnection, endConnection, lineContent, lineAuthFailed, lineStatus, touchLastAccess } from '../services/lineAuth.js';
+import { findLine, checkLineAccess, globalBlock, relayBlocked, resolveOutput, serverOutput, lineIsFull, showRefusalVideo, touchConnection, endConnection, lineContent, lineAuthFailed, lineStatus, touchLastAccess } from '../services/lineAuth.js';
 import * as sm from '../services/streamManager.js';
 import { pickServer, pickVodServer, serverBaseUrl, onlineServers } from '../services/loadBalancer.js';
 import { countLaunch } from '../services/watchStats.js';
@@ -239,6 +239,8 @@ export default async function playbackRoutes(app) {
         const r = await pipe.exec();
         if (r[1]?.[1] || r[2]?.[1]) return false;
         if (req.playToken && !r[3]?.[1]) return false;
+        // 3.22.0 — lecteur déjà connecté qui tombe sous une règle ISP / ASN ajoutée pendant sa lecture : coupé à ce contrôle (10 s)
+        if (relayBlocked(line, req)) { logPlayback(line, 'ISP blocked (lecture en cours coupée)', req).catch(() => {}); return false; }
         // 3.12.2 — un flux qui coule doit toujours avoir sa connexion dans le panel : si la fiche a disparu (fermeture d'une autre connexion
         // identique — sonde puis lecture d'un restreamer —, expiration), elle est recréée avec les mêmes contrôles ; refus = flux coupé.
         if (r[0]?.[1] === 0 && !isOffairStream(id)) { const again = await touchConnection(line, req, { type: 'live', id, container: 'ts' }, { force: true, replace: false }); if (!again.ok) return false; conn.tok = again.tok; }
@@ -277,6 +279,7 @@ export default async function playbackRoutes(app) {
     const line = await findLine(q.username, q.password);
     if (!line) { await lineAuthFailed(req, q.username); return reply.code(401).send({ error: 'Unauthorized' }); }
     if (!line.token_mode) return reply.code(403).send({ error: 'Token mode disabled for this line' });
+    { const gb = globalBlock(req); if (!gb.ok) { await logPlayback(line, `${gb.reason} (règle ${gb.rule})`, req); return reply.code(403).send({ error: gb.reason }); } } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     if (lineStatus(line) !== 'Active') return reply.code(403).send({ error: lineStatus(line) });
     const type = ['live', 'movie', 'series'].includes(q.type) ? q.type : 'live';
     const id = Number(q.stream || q.id); if (!id) return reply.code(400).send({ error: 'stream required' });
@@ -327,6 +330,7 @@ export default async function playbackRoutes(app) {
     if (!/^\d+$/.test(String(id)) || !/^((q\d_)?seg_\d+|ad_\d+_\d+)\.ts$/.test(seg)) return reply.code(404).send('Not found'); // sécurité : id numérique (pas de ../ dans le chemin)
     const t = await checkToken(req, reply, req.params.token, { type: 'live', id });
     if (!t) return;
+    { const gb = globalBlock(req); if (!gb.ok) return reply.code(403).send(gb.reason); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     const line = await one('SELECT * FROM lines WHERE id=$1', [t.line_id]);
     if (!line || lineStatus(line) !== 'Active') return reply.code(401).send('Unauthorized');
     if (!isOffairStream(id)) { const conn = await touchConnection(line, req, { type: 'live', id: Number(id), container: 'm3u8' }); if (!conn.ok) return reply.code(429).send(conn.reason); if (!t.conn_id) await redis.hset(`ptok:${t.token}`, { conn_id: conn.connId }); }
@@ -352,6 +356,7 @@ export default async function playbackRoutes(app) {
     if (!/^\d+$/.test(String(id)) || !/^((q\d_)?seg_\d+|ad_\d+_\d+)\.ts$/.test(seg)) return reply.code(404).send('Not found'); // sécurité : id numérique (pas de ../ dans le chemin)
     const line = await findLine(req.params.username, req.params.password);
     if (!line) return reply.code(401).send('Unauthorized');
+    { const gb = globalBlock(req); if (!gb.ok) return reply.code(403).send(gb.reason); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     if (!isOffairStream(id)) { // les vidéos off-air ne comptent pas comme connexion
       if (lineStatus(line) !== 'Active') return reply.code(401).send('Unauthorized');
       if (!(await lineContent(line)).streams.includes(Number(id))) return reply.code(403).send('Not in bouquet'); // sécurité : segments d'un flux hors bouquet
@@ -650,6 +655,7 @@ export default async function playbackRoutes(app) {
   app.get('/timeshift/:username/:password/:duration/:start/seg/:seg', async (req, reply) => {
     const m = /^(\d+)_(\d+)\.ts$/.exec(String(req.params.seg || '')); if (!m) return reply.code(404).send('Not found');
     const line = await findLine(req.params.username, req.params.password); if (!line) return reply.code(401).send('Unauthorized');
+    { const gb = globalBlock(req); if (!gb.ok) return reply.code(403).send(gb.reason); } // 3.22.0 — ISP / ASN bloqué « Toutes les lines »
     const id = Number(m[1]); const content = await lineContent(line); if (!content.streams.includes(id)) return reply.code(403).send('Not in bouquet');
     const file = path.join(sm.archivePath(id), `${m[2]}.ts`); let st = null; try { st = fs.statSync(file); } catch {}
     if (!st?.isFile()) return reply.code(404).send('Segment expired');
